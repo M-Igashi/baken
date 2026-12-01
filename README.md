@@ -23,6 +23,8 @@ Two editions, one engine:
 - **The `baken` command line**: free, MIT-licensed, on macOS, Windows, and Linux, and it always will be.
 - **[Bake'n Deck for Mac](#baken-deck-for-mac)**: the same engine in a native app on the Mac App Store.
 
+The Mac purchase also includes **[Bake'n Rec](#baken-rec-for-iphone)**, an iPhone app that records your set from a DJM mixer over USB. It has been checked on one mixer so far, and [testers on any other mixer get a free code for both apps](https://github.com/M-Igashi/baken/issues/309).
+
 🌐 **[baken.ravers.workers.dev](https://baken.ravers.workers.dev)** has the guides, the comparison with other tools, and the FAQ.
 
 ## Install
@@ -133,6 +135,17 @@ There is no shortage of tools that set out to replace rekordbox. Bake'n Deck is 
 
 One-time purchase, no subscription, no account, no network access. English and Japanese, macOS 14 or later, Apple silicon and Intel. Which versions get fixes, and when the minimum moves, is in [OS support](docs/os-support.md).
 
+## Bake'n Rec for iPhone
+
+**Bake'n Rec** turns an iPhone into the recorder for your set: one USB cable from a DJM mixer, and the master is written as 24-bit WAV or FLAC, exactly as the mixer sends it.
+
+- **No gain, no limiter, no processing.** A peak readout and a clip count show the level, and the headroom is set at the mixer.
+- **Track markers from the mixer's fader MIDI**, one at every track change, written as a `.cue` sheet next to the audio.
+- **Included with Bake'n Deck for Mac.** It is the same App Store purchase: on your iPhone, get Bake'n Deck from the App Store under the same Apple Account.
+- **Checked on a DJM-900NXS2 only.** Run the checklist in [#309](https://github.com/M-Igashi/baken/issues/309) on any other mixer and you get a promo code that covers both the iPhone and the Mac app.
+
+iPhone with USB-C, iOS 17 or later. Connection, formats, and the tester call are in [docs/baken-rec.md](docs/baken-rec.md).
+
 ## Documentation
 
 | | |
@@ -144,6 +157,7 @@ One-time purchase, no subscription, no account, no network access. English and J
 | [docs/true-peak-ceiling.md](https://github.com/M-Igashi/baken/blob/main/docs/true-peak-ceiling.md) | Why the ceiling is -0.5 dBTP for every file |
 | [docs/rbsort-sort-comparison.md](https://github.com/M-Igashi/baken/blob/main/docs/rbsort-sort-comparison.md) | A six-track example: one-column sort against key then BPM |
 | [docs/dj-software-compatibility.md](https://github.com/M-Igashi/baken/blob/main/docs/dj-software-compatibility.md) | Headroom next to Traktor, Serato, Engine DJ, and Lexicon |
+| [docs/baken-rec.md](https://github.com/M-Igashi/baken/blob/main/docs/baken-rec.md) | Bake'n Rec for iPhone: what it records, how it connects to a DJM-900NXS2, and the tester call for other mixers |
 | [docs/mac-tuneup.md](https://github.com/M-Igashi/baken/blob/main/docs/mac-tuneup.md) | Five macOS settings that slow rekordbox down, with the manual steps ([日本語](https://github.com/M-Igashi/baken/blob/main/docs/mac-tuneup.ja.md)). No tool required |
 | [bench/README.md](https://github.com/M-Igashi/baken/blob/main/bench/README.md) | The USB export benchmark against rbxport: script and raw results |
 

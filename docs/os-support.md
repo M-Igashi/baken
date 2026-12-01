@@ -6,8 +6,8 @@ Which macOS and iOS versions the apps run on, which ones get fixes, and when the
 
 | | Installs on | Fixes for | Architectures |
 |---|---|---|---|
-| Bake'n Deck for Mac (1.5, and 1.6 once it is out) | macOS 14 or later | macOS 27, 26, and 15 | Apple silicon and Intel (universal) |
-| Bake'n Rec for iPhone (1.0, in App Review) | iOS 17 or later | iOS 27 and 26 | |
+| Bake'n Deck for Mac (1.6) | macOS 14 or later | macOS 27, 26, and 15 | Apple silicon and Intel (universal) |
+| [Bake'n Rec for iPhone](baken-rec.md) (1.0) | iOS 17 or later | iOS 27 and 26 | |
 
 "Fixes for" is the promise: a problem that shows on one of those versions gets fixed. On an older version the app still installs and is expected to work, but a problem that only shows there may be answered with "update macOS" when it cannot be reproduced.
 
