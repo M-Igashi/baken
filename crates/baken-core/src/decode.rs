@@ -25,8 +25,8 @@ use crate::{Error, Result};
 /// The audio is on the timeline rekordbox and the players use, so that
 /// waveforms made from it line up with their grids and cues (issue #374): an
 /// MP3 keeps the encoder and decoder delay that a gapless decoder would cut,
-/// and an `Info` header frame counts as a frame of silence, as rekordbox
-/// decodes it. AAC keeps its priming, which symphonia does not cut either.
+/// and a `Xing` or `Info` header frame counts as a frame of silence when
+/// rekordbox decodes it (its channel mode is the next frame's, issue #400). AAC keeps its priming, which symphonia does not cut either.
 pub fn decode_with(
     file: File,
     extension: Option<&str>,
@@ -44,7 +44,7 @@ pub(crate) fn decode(
     extension: Option<&str>,
     mut sink: impl FnMut(&[f32], u32, usize),
 ) -> anyhow::Result<(Codec, Option<DecodeErrors>)> {
-    let info_frame = crate::cdjsafe::info_frame_samples(&mut file);
+    let header_lead = crate::cdjsafe::lead_samples(&mut file);
     file.seek(SeekFrom::Start(0))?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -71,7 +71,7 @@ pub(crate) fn decode(
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default().gapless(false))?;
     let mut lead = match codec {
-        Codec::Mp3 => info_frame.unwrap_or(0) as usize,
+        Codec::Mp3 => header_lead.unwrap_or(0) as usize,
         _ => 0,
     };
 

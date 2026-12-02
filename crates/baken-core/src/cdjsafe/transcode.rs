@@ -141,7 +141,9 @@ pub fn probe(path: &Path) -> Result<SourceInfo> {
 /// sample ffmpeg encodes into an MP3 here: LAME's encoder delay (576), the
 /// decoder's (529), and the `Info` header frame ffmpeg writes first, which
 /// they decode as a frame of silence (1152). Measured on 2026-11-23 against
-/// rekordbox 7's own waveforms (issue #374).
+/// rekordbox 7's own waveforms (issue #374). That frame only plays when its
+/// channel mode is the audio's, which ffmpeg 9.1 writes and 9.0 and older do
+/// not, so [`transcode`] makes it so (issue #400).
 const OUTPUT_LEAD: i64 = 576 + 529 + 1152;
 
 /// ID3 `TXXX` frame in which [`transcode`] notes how many samples later than
@@ -152,11 +154,28 @@ const MARK_KEY: &str = "BAKEN_CDJSAFE";
 /// rekordbox and the players hear both. ffmpeg decodes the source with
 /// `skip_manual`, keeping the encoder delay and priming rekordbox keeps too
 /// (an MP3's LAME delay, AAC priming), so the source's own lead is only an
-/// MP3's `Info` frame, `info_frame` samples at `sample_rate`. Negative when
-/// that frame is longer than the new lead (MPEG-2.5).
-fn lag(sample_rate: u32, info_frame: Option<u32>) -> i64 {
-    let lead = f64::from(info_frame.unwrap_or(0)) / f64::from(sample_rate.max(1));
+/// MP3's header frame when rekordbox plays it, `header` samples at
+/// `sample_rate`. Negative when that frame is longer than the new lead
+/// (MPEG-2.5).
+fn lag(sample_rate: u32, header: Option<u32>) -> i64 {
+    let lead = f64::from(header.unwrap_or(0)) / f64::from(sample_rate.max(1));
     OUTPUT_LEAD - (lead * f64::from(SAFE_SAMPLE_RATE)).round() as i64
+}
+
+/// [`lag`] for `src`, which ffprobe described as `info`.
+fn source_lag(src: &Path, info: &SourceInfo) -> i64 {
+    let header = (info.codec == "mp3")
+        .then(|| std::fs::File::open(src).ok())
+        .flatten()
+        .and_then(|mut f| super::lead_samples(&mut f));
+    lag(info.sample_rate, header)
+}
+
+/// The seconds [`transcode`] would report for `src` today, without
+/// transcoding, so that a transcode made earlier can be checked against its
+/// note: issue #400 changed which MP3 sources lead by a header frame.
+pub fn shift_for(src: &Path, info: &SourceInfo) -> f64 {
+    source_lag(src, info).max(0) as f64 / f64::from(SAFE_SAMPLE_RATE)
 }
 
 /// The audio filter that resamples to 44.1 kHz (`resampler`, empty for
@@ -203,19 +222,15 @@ pub fn shift_of(path: &Path) -> Option<f64> {
 ///
 /// Returns the seconds by which the MP3 plays later than `src`, on the
 /// timeline rekordbox and the players use: they decode an MP3 without cutting
-/// the encoder delay its LAME header states and play the `Info` frame as
-/// silence, which comes to 51 ms for most sources and 25 ms for a CBR MP3
-/// with an `Info` frame of its own. The caller moves the source's cues, grid
+/// the encoder delay its LAME header states and play the header frame as
+/// silence, which comes to 51 ms for most sources and 25 ms for an MP3 whose
+/// own header frame rekordbox plays (issue #400). The caller moves the source's cues, grid
 /// and waveforms by that much; every sample of the source is kept (issue
-/// #374). Only an MPEG-2.5 source with an `Info` frame would come out early
+/// #374). Only an MPEG-2.5 source with a played header frame would come out early
 /// instead; it gets that much silence in front and a shift of 0.
 pub fn transcode(src: &Path, dst: &Path) -> Result<f64> {
     let info = probe(src)?;
-    let info_frame = (info.codec == "mp3")
-        .then(|| std::fs::File::open(src).ok())
-        .flatten()
-        .and_then(|mut f| super::info_frame_samples(&mut f));
-    let lag = lag(info.sample_rate, info_frame);
+    let lag = source_lag(src, &info);
     let (shift, silence) = (lag.max(0), (-lag).max(0));
     // Preferred: soxr very-high resampling. Not every ffmpeg build has
     // libsoxr, so fall back to the default swresample on failure.
@@ -248,6 +263,8 @@ pub fn transcode(src: &Path, dst: &Path) -> Result<f64> {
         if output.status.success() {
             let errors = decode_errors(&stderr);
             if errors <= MAX_DECODE_ERRORS {
+                super::match_header_frame(dst)
+                    .with_context(|| format!("writing the header frame of {}", dst.display()))?;
                 return Ok(shift as f64 / f64::from(SAFE_SAMPLE_RATE));
             }
             let _ = std::fs::remove_file(dst);
@@ -302,7 +319,7 @@ mod tests {
     }
 
     /// How much later than its source the MP3 plays (issue #374): the new
-    /// MP3's whole lead, less an `Info` frame the source already played as
+    /// MP3's whole lead, less a header frame the source already played as
     /// silence.
     #[test]
     fn lag_follows_the_source_lead() {

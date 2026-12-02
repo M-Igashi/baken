@@ -3,21 +3,20 @@
 use super::grid;
 use super::waveform::{self, Measured};
 use crate::anlz::cues::{self, Kind};
+use crate::anlz::rewrite::Mp3Audio;
 use crate::anlz::section::{section, AnlzFile, Section};
 use crate::collection::Track;
 
 /// Header words 3..6 as rekordbox 7 writes them: `1, 0x10000, 0x10000, 0`.
 const HEADER_TAIL: [u8; 16] = [0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
 
-/// `PVBR`: 400 seek entries and a trailer. MP3 gets zero entries and
-/// `audio frames x 1152` (the form rekordbox uses for CBR, and the one
-/// `--cdjsafe` already writes for every source); other formats are all zero.
-pub fn pvbr(mp3_audio_frames: Option<u32>) -> Section {
-    let mut p = vec![0u8; 4 + 400 * 4 + 4];
-    if let Some(frames) = mp3_audio_frames {
-        p[1604..1608].copy_from_slice(&frames.wrapping_mul(1152).to_be_bytes());
+/// `PVBR`: 400 seek entries and a trailer, as rekordbox writes them for an
+/// MP3 ([`Mp3Audio::pvbr`]); other formats are all zero.
+pub fn pvbr(mp3: Option<&Mp3Audio>) -> Section {
+    match mp3 {
+        Some(mp3) => section(b"PVBR", 0x10, &mp3.pvbr()),
+        None => section(b"PVBR", 0x10, &[0u8; 1608]),
     }
-    section(b"PVBR", 0x10, &p)
 }
 
 fn file(sections: Vec<Section>) -> AnlzFile {
@@ -33,14 +32,11 @@ pub fn build_files(
     track: &Track,
     usb_path: &str,
     audio: &Measured,
-    mp3_audio_frames: Option<u32>,
+    mp3: Option<&Mp3Audio>,
 ) -> [AnlzFile; 3] {
     let waves = waveform::analyze(audio);
     let bpm = track.grid_bpm();
-    let mut dat = vec![
-        pvbr(mp3_audio_frames),
-        grid::pqtz(&track.tempos, audio.duration_ms()),
-    ];
+    let mut dat = vec![pvbr(mp3), grid::pqtz(&track.tempos, audio.duration_ms())];
     dat.extend(waves.dat_sections());
     dat.extend(cues::sections(Kind::Dat, &track.cues, bpm));
 
@@ -89,7 +85,11 @@ mod tests {
             total_time: 1,
             ..Default::default()
         };
-        let [dat, ext, two] = build_files(&track, "/Contents/A/B/c.mp3", &audio, Some(38));
+        let mp3 = Mp3Audio {
+            frames: 38,
+            ..Default::default()
+        };
+        let [dat, ext, two] = build_files(&track, "/Contents/A/B/c.mp3", &audio, Some(&mp3));
         assert_eq!(
             tags(&dat),
             ["PPTH", "PVBR", "PQTZ", "PWAV", "PWV2", "PCOB", "PCOB"]
