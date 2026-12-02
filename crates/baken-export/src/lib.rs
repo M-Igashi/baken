@@ -1523,18 +1523,18 @@ impl Drop for TempFile {
 }
 
 fn prepare(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<Prepared> {
-    let (audio, frames, shift) = if plan.cdjsafe {
-        let (audio, frames, shift) = cdjsafe_audio(plan, pt)?;
-        (audio, Some(frames), shift)
+    let (audio, mp3, shift) = if plan.cdjsafe {
+        let (audio, mp3, shift) = cdjsafe_audio(plan, pt)?;
+        (audio, Some(mp3), shift)
     } else {
         (Audio::Source, None, 0.0)
     };
     let mut prepared = prepare_analysis(plan, pt, shift)?;
     // `PVBR` describes the MP3 that ends up on the stick, whichever that is
-    if let Some(frames) = frames {
+    if let Some(mp3) = &mp3 {
         for (kind, file) in &mut prepared.files {
             match kind {
-                FileKind::Dat => rewrite::set_cbr_pvbr(file, frames),
+                FileKind::Dat => rewrite::set_pvbr(file, mp3),
                 // `PVB2` describes FLAC seeking; it means nothing for an MP3
                 FileKind::Ext => file.remove(flac::TAG),
                 FileKind::TwoEx => {}
@@ -1579,7 +1579,7 @@ fn artwork_on_stick(plan: &Plan, pt: &PlanTrack, audio: &Audio) -> bool {
             .all(|(path, _)| len(path).is_some_and(|n| n > 0))
 }
 
-/// `--cdjsafe`: the MP3 for the stick, its audio frames, and the seconds by
+/// `--cdjsafe`: the MP3 for the stick, its frames, and the seconds by
 /// which it plays later than the source (what the analysis has to move by,
 /// issue #374). It is encoded here on the worker so that the encoder never
 /// waits for the stick and the stick sees one plain copy (issue #197). A
@@ -1587,23 +1587,25 @@ fn artwork_on_stick(plan: &Plan, pt: &PlanTrack, audio: &Audio) -> bool {
 /// already on the stick is judged by its bytes in [`write_track`] like any
 /// copied track. A transcode already on the stick is kept only when it still
 /// fits its source (issue #231).
-fn cdjsafe_audio(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<(Audio, u32, f64)> {
-    if baken_core::cdjsafe::probe(&pt.source)?.is_compatible_mp3() {
+fn cdjsafe_audio(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<(Audio, Mp3Audio, f64)> {
+    let info = baken_core::cdjsafe::probe(&pt.source)?;
+    if info.is_compatible_mp3() {
         // The stick's own transcode standing in for a source that is away
         // (issue #291) still plays later than the source the analysis is of.
         let shift = match pt.source_offline {
             true => baken_core::cdjsafe::shift_of(&pt.source).unwrap_or(0.0),
             false => 0.0,
         };
-        return Ok((Audio::Source, rewrite::mp3_audio(&pt.source)?.frames, shift));
+        return Ok((Audio::Source, rewrite::mp3_audio(&pt.source)?, shift));
     }
-    if let Some((frames, shift)) = transcode_on_stick(plan, pt) {
-        return Ok((Audio::OnStick, frames, shift));
+    let shift = baken_core::cdjsafe::shift_for(&pt.source, &info);
+    if let Some(mp3) = transcode_on_stick(plan, pt, shift) {
+        return Ok((Audio::OnStick, mp3, shift));
     }
     let tmp = TempFile::new("mp3");
     let shift = baken_core::cdjsafe::transcode(&pt.source, &tmp.0)?;
-    let frames = rewrite::mp3_audio(&tmp.0)?.frames;
-    Ok((Audio::Transcoded(tmp), frames, shift))
+    let mp3 = rewrite::mp3_audio(&tmp.0)?;
+    Ok((Audio::Transcoded(tmp), mp3, shift))
 }
 
 /// How much later than the source's last change a transcode on the stick
@@ -1629,23 +1631,28 @@ fn newer_than_source(dest: &Path, source: &Path) -> bool {
     }
 }
 
-/// The frames of the transcode already on the stick and the seconds it plays
-/// later than its source, when it can stay: it was written at least
-/// [`TRANSCODE_MARGIN`] after the source last changed (a headroom run, a
-/// re-rip), it says how much later it plays (up to 4.14.0 transcodes were
-/// made another way and say nothing, issue #374), and it is a whole 320 kbps
-/// CBR MP3 at 44.1 kHz, not a copy cut short by an interrupted export or a
-/// file another export left there. The stick file is only read once its time
-/// says it may stay.
-fn transcode_on_stick(plan: &Plan, pt: &PlanTrack) -> Option<(u32, f64)> {
+/// The frames of the transcode already on the stick, when it can stay: it was
+/// written at least [`TRANSCODE_MARGIN`] after the source last changed (a
+/// headroom run, a re-rip), it notes the `shift` a transcode of the source
+/// gets today (up to 4.14.0 transcodes were made another way and say
+/// nothing, issue #374; up to 4.15 a LAME VBR source or one whose header
+/// frame rekordbox skips got the other value, issue #400), its own header
+/// frame is one rekordbox plays (an ffmpeg up to 9.0 wrote one it skips, so
+/// that MP3 plays 1152 samples earlier than its note says), and it is a whole
+/// 320 kbps CBR MP3 at 44.1 kHz, not a copy cut short by an interrupted export
+/// or a file another export left there. The stick file is only read once its
+/// time says it may stay.
+fn transcode_on_stick(plan: &Plan, pt: &PlanTrack, shift: f64) -> Option<Mp3Audio> {
     let dest = device_path(&plan.device, &pt.device.usb_path);
     if !newer_than_source(&dest, &pt.source) {
         return None;
     }
-    let shift = baken_core::cdjsafe::shift_of(&dest)?;
+    if baken_core::cdjsafe::shift_of(&dest)? != shift {
+        return None;
+    }
     let mp3 = rewrite::mp3_audio(&dest).ok()?;
-    (mp3.complete && mp3.sample_rate == 44100 && mp3.kbps() == Some(320))
-        .then_some((mp3.frames, shift))
+    let played = mp3.header.is_some_and(|h| h.played && h.counted);
+    (played && mp3.complete && mp3.sample_rate == 44100 && mp3.kbps() == Some(320)).then_some(mp3)
 }
 
 /// The analysis files: rekordbox's own rewritten for the stick, or generated
@@ -1664,8 +1671,7 @@ fn prepare_analysis(plan: &Plan, pt: &PlanTrack, shift: f64) -> anyhow::Result<P
             None
         };
         let audio = generate::measure_delayed(&pt.source, shift)?;
-        let mut files =
-            generate::build_files(&track, &pt.device.usb_path, &audio, mp3.map(|m| m.frames));
+        let mut files = generate::build_files(&track, &pt.device.usb_path, &audio, mp3.as_ref());
         if pt.device.file_type == pdb::rows::FILE_TYPE_FLAC {
             add_seek_table(&mut files[1], &pt.source);
         }
@@ -2642,10 +2648,15 @@ mod tests {
             header_tail: [0; 16],
             sections: vec![generate::assemble::pvbr(None)],
         };
-        rewrite::set_cbr_pvbr(&mut late, 19698);
+        let mp3 = Mp3Audio {
+            frames: 19698,
+            seek: Some(vec![7; 400].into()),
+            ..Default::default()
+        };
+        rewrite::set_pvbr(&mut late, &mp3);
         assert_eq!(
             late.sections[0].bytes,
-            generate::assemble::pvbr(Some(19698)).bytes
+            generate::assemble::pvbr(Some(&mp3)).bytes
         );
     }
 
@@ -2687,7 +2698,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            with_measured(&track(FILE_TYPE_MP3, 16), &audio(), Some(mp3)).bitrate,
+            with_measured(&track(FILE_TYPE_MP3, 16), &audio(), Some(mp3.clone())).bitrate,
             320
         );
         // 8 MB over 200.5 s

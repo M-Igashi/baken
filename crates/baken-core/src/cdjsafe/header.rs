@@ -142,16 +142,48 @@ fn first_frame(buf: &[u8]) -> Option<usize> {
     })
 }
 
-/// Samples in the first frame of an MP3 when that frame is an `Info` header
-/// with a table of contents, the form LAME and ffmpeg write for CBR: 1152 for
-/// MPEG-1, 576 for MPEG-2 and 2.5. rekordbox decodes such a frame as audio,
-/// a frame of silence, where it skips a `Xing` frame (issue #374: of the
-/// library's MP3s that rekordbox 7 analysed, 135 with such a frame give its
-/// waveform only with that frame of silence in front, while 10 with a `Xing`
-/// frame and the one `Info` frame without a table give it without). MPEG-2
-/// files were not among them; they follow the same rule here. `None` for
-/// everything else, other formats included.
-pub(crate) fn info_frame_samples<R: Read + Seek>(file: &mut R) -> Option<u32> {
+/// What rekordbox makes of an MP3 whose first frame is a `Xing` or `Info`
+/// header. Two rules, measured with single-bit variants of one file analysed
+/// by rekordbox 7.2.20 and on a library of 521 MP3s (issue #400); neither
+/// depends on the tag name, the encoder string, or a table of contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderFrame {
+    /// Samples in the frame: 1152 for MPEG-1, 576 for MPEG-2 and 2.5.
+    pub samples: u32,
+    /// The tag is `Xing`, not `Info`.
+    pub xing: bool,
+    /// rekordbox decodes the frame as a frame of silence, so waveforms, beat
+    /// grids, and cues are timed with it in front: its channel mode is the
+    /// next frame's.
+    pub played: bool,
+    /// rekordbox counts the frame in `PVBR`: byte 3 of its header (channel
+    /// mode, copyright, original, emphasis) is the next frame's, the mode
+    /// extension aside. ffmpeg up to 9.0 writes that byte as `00` over
+    /// libmp3lame's frames, which rekordbox neither counts nor plays when
+    /// they are joint stereo.
+    pub counted: bool,
+}
+
+/// The header frame `first` starts with, `next` being the frame after it.
+pub fn header_frame(first: &[u8], next: &[u8]) -> Option<HeaderFrame> {
+    let (_, _, side_info) = frame(first)?;
+    frame(next)?;
+    let xing = match first.get(4 + side_info..8 + side_info)? {
+        b"Xing" => true,
+        b"Info" => false,
+        _ => return None,
+    };
+    Some(HeaderFrame {
+        samples: if (first[1] >> 3) & 3 == 3 { 1152 } else { 576 },
+        xing,
+        played: first[3] >> 6 == next[3] >> 6,
+        counted: first[3] & !0x30 == next[3] & !0x30,
+    })
+}
+
+/// The start of an MP3 after its ID3v2 tag, and where its first frame is in
+/// that window.
+fn stream_head<R: Read + Seek>(file: &mut R) -> Option<(u64, Vec<u8>, usize)> {
     let mut head = |offset: u64| -> Option<Vec<u8>> {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let mut buf = Vec::new();
@@ -159,22 +191,83 @@ pub(crate) fn info_frame_samples<R: Read + Seek>(file: &mut R) -> Option<u32> {
         Some(buf)
     };
     let mut buf = head(0)?;
-    let tag = id3v2_len(&buf);
+    let tag = id3v2_len(&buf) as u64;
     if tag > 0 {
-        buf = head(tag as u64)?;
+        buf = head(tag)?;
     }
     let start = first_frame(&buf)?;
-    let (_, _, side_info) = frame(&buf[start..])?;
-    let at = start + 4 + side_info;
-    let flags = u32::from_be_bytes(buf.get(at + 4..at + 8)?.try_into().ok()?);
-    if buf.get(at..at + 4)? != b"Info" || flags & 4 == 0 {
-        return None;
-    }
-    Some(if (buf[start + 1] >> 3) & 3 == 3 {
-        1152
-    } else {
-        576
+    Some((tag, buf, start))
+}
+
+/// The header frame an MP3 starts with; `None` without one and for other
+/// formats.
+pub(crate) fn header_frame_of<R: Read + Seek>(file: &mut R) -> Option<HeaderFrame> {
+    let (_, buf, start) = stream_head(file)?;
+    let (_, len, _) = frame(&buf[start..])?;
+    header_frame(&buf[start..], buf.get(start + len..)?)
+}
+
+/// Samples of silence rekordbox decodes in front of an MP3's audio: its
+/// header frame when rekordbox plays it, else 0.
+pub fn lead_samples<R: Read + Seek>(file: &mut R) -> Option<u32> {
+    header_frame_of(file)
+        .filter(|h| h.played)
+        .map(|h| h.samples)
+}
+
+/// CRC-16 (ARC) as LAME uses it for its tag.
+fn crc16(data: &[u8]) -> u16 {
+    data.iter().fold(0u16, |crc, &b| {
+        (0..8).fold(crc ^ u16::from(b), |c, _| match c & 1 {
+            1 => (c >> 1) ^ 0xA001,
+            _ => c >> 1,
+        })
     })
+}
+
+/// Give the header frame of the MP3 at `path` byte 3 of the frame after it,
+/// so that rekordbox both plays and counts it whichever ffmpeg wrote the file
+/// (ffmpeg 9.1 does the same itself), and fix the LAME tag's CRC, which
+/// covers that byte. Nothing changes when the frame already matches or there
+/// is none. Returns whether rekordbox plays the header frame now.
+pub(crate) fn match_header_frame(path: &Path) -> std::io::Result<bool> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let Some((tag, buf, start)) = stream_head(&mut file) else {
+        return Ok(false);
+    };
+    let Some((_, len, side_info)) = frame(&buf[start..]) else {
+        return Ok(false);
+    };
+    let Some(header) = buf
+        .get(start + len..)
+        .and_then(|next| header_frame(&buf[start..], next))
+    else {
+        return Ok(false);
+    };
+    if header.counted {
+        return Ok(true);
+    }
+    let (Some(first), Some(&byte)) = (buf.get(start..start + len), buf.get(start + len + 3)) else {
+        return Ok(false);
+    };
+    let mut first = first.to_vec();
+    first[3] = byte;
+    // The LAME tag follows the 116 bytes of `Xing` data; its CRC covers the
+    // frame up to itself and is fixed only when it held before.
+    let crc_at = 4 + side_info + 154;
+    if first.len() >= crc_at + 2
+        && first[crc_at..crc_at + 2] == crc16(&buf[start..start + crc_at]).to_be_bytes()
+    {
+        let crc = crc16(&first[..crc_at]).to_be_bytes();
+        first[crc_at..crc_at + 2].copy_from_slice(&crc);
+    }
+    let at = tag + start as u64;
+    file.seek(SeekFrom::Start(at))?;
+    std::io::Write::write_all(&mut file, &first[..(crc_at + 2).min(first.len())])?;
+    Ok(true)
 }
 
 /// `buf` is the start of the MPEG stream, after any ID3v2 tag.
@@ -262,30 +355,86 @@ mod tests {
         assert!(!mp3_vbr_without_header(&with_header));
     }
 
-    /// Issue #374: rekordbox decodes an `Info` frame with a table of
-    /// contents as a frame of silence, and skips a `Xing` frame.
+    /// An ID3 tag, a header frame with `tag` and byte 3 `first`, then ten
+    /// frames with byte 3 `next`.
+    fn with_header(tag: &[u8; 4], first: u8, next: u8) -> Vec<u8> {
+        let mut body = [0u8; 40];
+        body[32..36].copy_from_slice(tag);
+        body[39] = 0x0f;
+        let mut file = b"ID3\x03\0\0\0\0\0\x0a".to_vec();
+        file.resize(20, 0);
+        let mut header = mp3_frame(14, &body);
+        header[3] = first;
+        file.extend(header);
+        for _ in 0..10 {
+            let mut f = mp3_frame(14, &[]);
+            f[3] = next;
+            file.extend(f);
+        }
+        file
+    }
+
+    /// Issue #400: rekordbox counts the header frame when byte 3 matches the
+    /// next frame's (mode extension aside) and plays it when the channel
+    /// mode does, whatever the tag.
     #[test]
-    fn info_frame_with_a_table_counts_as_one_frame() {
-        let header = |tag: &[u8; 4], flags: u8| {
-            let mut body = [0u8; 40];
-            body[32..36].copy_from_slice(tag);
-            body[39] = flags;
-            let mut file = b"ID3\x03\0\0\0\0\0\x0a".to_vec();
-            file.resize(20, 0);
-            file.extend(mp3_frame(14, &body));
-            file.extend((0..10).flat_map(|_| mp3_frame(14, &[])));
-            std::io::Cursor::new(file)
-        };
-        assert_eq!(info_frame_samples(&mut header(b"Info", 0x0f)), Some(1152));
-        assert_eq!(info_frame_samples(&mut header(b"Info", 0x07)), Some(1152));
-        assert_eq!(info_frame_samples(&mut header(b"Info", 0x03)), None);
-        assert_eq!(info_frame_samples(&mut header(b"Xing", 0x0f)), None);
+    fn rekordbox_plays_and_counts_a_header_frame_by_its_header_byte() {
+        let of = |file: Vec<u8>| header_frame_of(&mut std::io::Cursor::new(file));
+        let h = |tag, first, next| of(with_header(tag, first, next)).unwrap();
+        for tag in [b"Info", b"Xing"] {
+            // LAME: same byte, or only the mode extension differs
+            for (first, next) in [(0x44, 0x44), (0x64, 0x44), (0x04, 0x04)] {
+                let x = h(tag, first, next);
+                assert!(x.played && x.counted, "{first:02x} {next:02x}");
+                assert_eq!((x.samples, x.xing), (1152, tag == b"Xing"));
+            }
+            // original, copyright, or emphasis differ: played, not counted
+            for first in [0x40, 0x4c, 0x45] {
+                let x = h(tag, first, 0x44);
+                assert!(x.played && !x.counted, "{first:02x}");
+            }
+            // channel mode differs (ffmpeg 9.0 over joint stereo): neither
+            let x = h(tag, 0x00, 0x44);
+            assert!(!x.played && !x.counted);
+        }
+        let mut lead = std::io::Cursor::new(with_header(b"Info", 0x00, 0x44));
+        assert_eq!(lead_samples(&mut lead), None);
+        let mut lead = std::io::Cursor::new(with_header(b"Xing", 0x40, 0x44));
+        assert_eq!(lead_samples(&mut lead), Some(1152));
+        assert_eq!(of(with_header(b"VBRI", 0x44, 0x44)), None);
         let cbr: Vec<u8> = (0..10).flat_map(|_| mp3_frame(14, &[])).collect();
-        assert_eq!(info_frame_samples(&mut std::io::Cursor::new(cbr)), None);
+        assert_eq!(of(cbr), None);
+        assert_eq!(of(b"fLaC".to_vec()), None);
+    }
+
+    #[test]
+    fn a_header_frame_is_given_the_next_frames_byte_and_a_valid_tag_crc() {
+        let mut file = with_header(b"Info", 0x00, 0x44);
+        let frame_at = 20;
+        file[frame_at + 156..frame_at + 160].copy_from_slice(b"Lavc");
+        let crc = crc16(&file[frame_at..frame_at + 190]).to_be_bytes();
+        file[frame_at + 190..frame_at + 192].copy_from_slice(&crc);
+        let path = std::env::temp_dir().join(format!("baken-header-{}.mp3", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        assert!(match_header_frame(&path).unwrap());
+        let patched = std::fs::read(&path).unwrap();
+        assert_eq!(patched[frame_at + 3], 0x44);
         assert_eq!(
-            info_frame_samples(&mut std::io::Cursor::new(b"fLaC".to_vec())),
-            None
+            patched[frame_at + 190..frame_at + 192],
+            crc16(&patched[frame_at..frame_at + 190]).to_be_bytes()
         );
+        let changed = (0..file.len()).filter(|&i| file[i] != patched[i]).count();
+        assert!(changed <= 3, "{changed} bytes changed");
+        let h = header_frame_of(&mut std::fs::File::open(&path).unwrap()).unwrap();
+        assert!(h.played && h.counted);
+        // a second run, and a file without a header frame, change nothing
+        assert!(match_header_frame(&path).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), patched);
+        let cbr: Vec<u8> = (0..10).flat_map(|_| mp3_frame(14, &[])).collect();
+        std::fs::write(&path, &cbr).unwrap();
+        assert!(!match_header_frame(&path).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), cbr);
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// Issue #331: a tag larger than the window hid the frames behind it.

@@ -47,20 +47,23 @@ fn temp_dir() -> PathBuf {
 fn a_transcode_keeps_the_source_timeline() {
     let dir = temp_dir();
     // Shift in samples, and the tolerance in seconds: two samples, or one of
-    // an 8 kHz source.
-    let (lossless, with_info) = (2257, 1105);
-    let sources: [(&str, &[&str], u32, f64); 5] = [
+    // an 8 kHz source. An MP3 source whose header frame rekordbox plays
+    // (issue #400) leads by that frame already: 1105. Whether it does depends
+    // on the ffmpeg writing it (9.1 copies the audio frame's header byte, 9.0
+    // and older do not), so `None` reads it from the file.
+    let lossless = Some(2257);
+    let sources: [(&str, &[&str], Option<u32>, f64); 5] = [
         ("lossless.flac", &["-c:a", "flac"], lossless, 2.0 / 44100.0),
         (
             "lame-vbr.mp3",
             &["-c:a", "libmp3lame", "-q:a", "2"],
-            lossless,
+            None,
             2.0 / 44100.0,
         ),
         (
             "lame-cbr.mp3",
             &["-c:a", "libmp3lame", "-b:a", "192k"],
-            with_info,
+            None,
             2.0 / 44100.0,
         ),
         (
@@ -73,7 +76,7 @@ fn a_transcode_keeps_the_source_timeline() {
         (
             "lame-8k.mp3",
             &["-c:a", "libmp3lame", "-ar", "8000", "-b:a", "32k"],
-            0,
+            Some(0),
             1.0 / 8000.0,
         ),
     ];
@@ -88,7 +91,14 @@ fn a_transcode_keeps_the_source_timeline() {
         let shift = cdjsafe::transcode(&src, &out).unwrap();
         assert_eq!(cdjsafe::shift_of(&out), Some(shift), "{name}: no note");
         assert_eq!(cdjsafe::shift_of(&src), None);
+        let expected = expected.unwrap_or_else(|| {
+            let lead = cdjsafe::lead_samples(&mut std::fs::File::open(&src).unwrap());
+            2257 - lead.unwrap_or(0)
+        });
         assert_eq!(shift, expected as f64 / 44100.0, "{name}");
+        // rekordbox plays the new MP3's own header frame, whatever ffmpeg wrote it
+        let header = cdjsafe::lead_samples(&mut std::fs::File::open(&out).unwrap());
+        assert_eq!(header, Some(1152), "{name}");
         let (before, after) = (first_click(&src), first_click(&out));
         assert!(
             (before + shift - after).abs() <= tolerance,

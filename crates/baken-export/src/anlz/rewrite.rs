@@ -5,6 +5,7 @@ use super::pssi;
 use super::section::AnlzFile;
 use crate::collection::Cue;
 use anyhow::{Context, Result};
+use baken_core::cdjsafe::HeaderFrame;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,18 +104,20 @@ fn pad_front(file: &mut AnlzFile, tag: &[u8; 4], silent: &[u8], columns: usize) 
     *s = super::section::section(tag, 0x18, &payload);
 }
 
-/// `PVBR` for a CBR MP3: 400 zero entries and a trailer of audio frames x 1152.
-pub fn set_cbr_pvbr(file: &mut AnlzFile, audio_frames: u32) {
+/// Sets `PVBR` to what rekordbox writes for `mp3` (issue #400).
+pub fn set_pvbr(file: &mut AnlzFile, mp3: &Mp3Audio) {
     if let Some(s) = file.find_mut(b"PVBR") {
         if s.bytes.len() == 1620 {
-            s.bytes[16..1616].fill(0);
-            s.bytes[1616..1620].copy_from_slice(&audio_frames.wrapping_mul(1152).to_be_bytes());
+            s.bytes[12..].copy_from_slice(&mp3.pvbr());
         }
     }
 }
 
+/// Seek entries in `PVBR`.
+const SEEK_ENTRIES: usize = 400;
+
 /// The MPEG audio frames of an MP3.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mp3Audio {
     pub frames: u32,
     /// Bytes of those frames, tags excluded.
@@ -124,6 +127,14 @@ pub struct Mp3Audio {
     /// inside the file. A copy cut short (an interrupted export) has fewer;
     /// a file without such a header is never complete.
     pub complete: bool,
+    /// The `Xing` or `Info` frame in front of the audio.
+    pub header: Option<HeaderFrame>,
+    /// rekordbox's seek entries: for frame `max(0, floor(k * F / 400) - 8)`
+    /// of the F frames it counts, k = 1..400, the byte offset from the first
+    /// of them. Written when those frames change bitrate or the first of them
+    /// is a `Xing` frame, else all zero (issue #400: 400 of 400 entries on
+    /// every one of 18 files rekordbox 7 analysed).
+    pub seek: Option<Box<[u32]>>,
 }
 
 impl Mp3Audio {
@@ -136,13 +147,32 @@ impl Mp3Audio {
         let secs = self.frames as f64 * 1152.0 / self.sample_rate as f64;
         Some((self.bytes as f64 * 8.0 / secs / 1000.0).round() as u32)
     }
+
+    /// The frames rekordbox counts: the audio frames, plus the header frame
+    /// when [`HeaderFrame::counted`].
+    pub fn counted_frames(&self) -> u32 {
+        self.frames + self.header.is_some_and(|h| h.counted) as u32
+    }
+
+    /// `PVBR` after its 12-byte tag head: a zero word, the seek entries, and
+    /// the counted frames times 1152.
+    pub fn pvbr(&self) -> [u8; 1608] {
+        let mut p = [0u8; 1608];
+        if let Some(seek) = &self.seek {
+            for (i, e) in seek.iter().enumerate() {
+                p[4 + 4 * i..8 + 4 * i].copy_from_slice(&e.to_be_bytes());
+            }
+        }
+        p[1604..].copy_from_slice(&self.counted_frames().wrapping_mul(1152).to_be_bytes());
+        p
+    }
 }
 
 /// How far past a damaged spot the next frame is looked for.
 const RESYNC: usize = 64 * 1024;
 
 /// Walk the MPEG audio frames of an MP3, skipping the ID3v2 tag and a
-/// Xing/Info header frame the way rekordbox does for its `PVBR` trailer.
+/// Xing/Info header frame, which [`Mp3Audio::header`] describes.
 /// Only MPEG-1 Layer III is walked: an MPEG-2 file (22.05 or 24 kHz) counts
 /// no frames, since no rekordbox analysis of one has been seen to say what
 /// its trailer holds.
@@ -176,6 +206,15 @@ pub fn mp3_audio(path: &Path) -> Result<Mp3Audio> {
     let mut audio = Mp3Audio::default();
     let mut first = true;
     let mut header_frames = None;
+    // Where each frame rekordbox counts starts, and whether their bitrates differ.
+    let mut starts: Vec<usize> = Vec::new();
+    let mut bitrates = None;
+    let mut varies = false;
+    let mut note = |at: usize, starts: &mut Vec<usize>| {
+        let index = data[at + 2] >> 4;
+        varies |= *bitrates.get_or_insert(index) != index;
+        starts.push(at);
+    };
     while pos + 4 <= data.len() {
         let Some((len, rate)) = frame_at(pos) else {
             if audio.frames == 0 {
@@ -204,12 +243,20 @@ pub fn mp3_audio(path: &Path) -> Result<Mp3Audio> {
         if first {
             first = false;
             let body = &data[pos..(pos + len).min(data.len())];
-            if let Some(at) = body.windows(4).position(|w| w == b"Xing" || w == b"Info") {
-                header_frames = xing_frames(&body[at..]);
+            let next = data.get(pos + len..).unwrap_or_default();
+            if let Some(header) = baken_core::cdjsafe::header_frame(body, next) {
+                if let Some(at) = body.windows(4).position(|w| w == b"Xing" || w == b"Info") {
+                    header_frames = xing_frames(&body[at..]);
+                }
+                if header.counted {
+                    note(pos, &mut starts);
+                }
+                audio.header = Some(header);
                 pos += len;
                 continue;
             }
         }
+        note(pos, &mut starts);
         audio.frames += 1;
         audio.bytes += len as u64;
         audio.sample_rate = rate;
@@ -217,6 +264,17 @@ pub fn mp3_audio(path: &Path) -> Result<Mp3Audio> {
     }
     // ffmpeg's count leaves the Info frame out, like the walk above
     audio.complete = pos <= data.len() && audio.frames > 0 && header_frames == Some(audio.frames);
+    let xing_first = audio.header.is_some_and(|h| h.counted && h.xing);
+    if !starts.is_empty() && (varies || xing_first) {
+        let counted = starts.len();
+        audio.seek = Some(
+            (1..=SEEK_ENTRIES)
+                .map(|k| {
+                    (starts[(k * counted / SEEK_ENTRIES).saturating_sub(8)] - starts[0]) as u32
+                })
+                .collect(),
+        );
+    }
     Ok(audio)
 }
 
@@ -330,6 +388,10 @@ mod tests {
         assert_eq!(audio.kbps(), Some(320));
         assert!(audio.complete);
         assert_eq!(Mp3Audio::default().kbps(), None);
+        // its byte 3 is the next frame's: rekordbox counts it, and an `Info`
+        // frame over constant bitrate gets no seek entries (issue #400)
+        assert!(audio.header.is_some_and(|h| h.counted && !h.xing));
+        assert_eq!((audio.counted_frames(), audio.seek.is_none()), (1001, true));
 
         // cut short, also inside the last frame
         let cut = walk(&data[..data.len() / 3]);
@@ -361,18 +423,68 @@ mod tests {
         tagged.resize(tagged.len() + 121, b' ');
         let tagged = walk(&tagged);
         assert!(tagged.frames == 1000 && tagged.complete);
+
+        // as a `Xing` frame it gets seek entries over the 1001 frames, from
+        // its own start; with another byte 3 it is not counted, and they
+        // start at the first audio frame
+        let header = 10 + tag_size;
+        let start = |i: usize| (1044 * i + (0..i).filter(|j| j % 9 != 0).count()) as u32;
+        let mut xing = data.clone();
+        xing[header + 36..header + 40].copy_from_slice(b"Xing");
+        let seek = walk(&xing).seek.unwrap();
+        assert_eq!(
+            (seek.len(), seek[0], seek[399]),
+            (400, 0, 1044 + start(1001 - 8 - 1))
+        );
+        assert_eq!(seek[9], 1044 + start(1001 * 10 / 400 - 8 - 1));
+        xing[header + 3] = 0x08;
+        let skipped = walk(&xing);
+        assert!(skipped.header.is_some_and(|h| h.played && !h.counted));
+        assert_eq!(skipped.counted_frames(), 1000);
+        assert!(skipped.seek.is_none());
+        // changing bitrates give entries without a header
+        let mut vbr = data[..header].to_vec();
+        for i in 0..1000 {
+            let mut f = frame(false);
+            if i % 2 == 1 {
+                f = vec![0u8; 835];
+                f[..4].copy_from_slice(&[0xff, 0xfb, 0xd0, 0]);
+            }
+            vbr.extend(f);
+        }
+        let vbr = walk(&vbr);
+        assert!(vbr.header.is_none() && vbr.frames == 1000);
+        let seek = vbr.seek.unwrap();
+        assert_eq!(seek[399], (992 / 2 * (1044 + 835)) as u32);
         std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
-    fn cbr_trailer() {
+    fn pvbr_trailer_and_entries() {
         let mut f = AnlzFile {
             header_tail: [0; 16],
             sections: vec![super::super::section::section(b"PVBR", 0x10, &[7u8; 1608])],
         };
-        set_cbr_pvbr(&mut f, 19698);
+        let mut mp3 = Mp3Audio {
+            frames: 19698,
+            ..Default::default()
+        };
+        set_pvbr(&mut f, &mp3);
         let s = f.find(b"PVBR").unwrap();
-        assert!(s.bytes[16..1616].iter().all(|&b| b == 0));
+        assert!(s.bytes[12..1616].iter().all(|&b| b == 0));
         assert_eq!(&s.bytes[1616..], &22692096u32.to_be_bytes());
+
+        mp3.header = Some(HeaderFrame {
+            samples: 1152,
+            xing: true,
+            played: true,
+            counted: true,
+        });
+        mp3.seek = Some((1..=400).collect());
+        set_pvbr(&mut f, &mp3);
+        let s = f.find(b"PVBR").unwrap();
+        assert_eq!(&s.bytes[12..20], &[0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(&s.bytes[1612..1616], &400u32.to_be_bytes());
+        assert_eq!(&s.bytes[1616..], &(19699u32 * 1152).to_be_bytes());
     }
 }

@@ -13,9 +13,10 @@ mod spectrum;
 mod transcode;
 mod xml;
 
-pub(crate) use header::{info_frame_samples, WAVE_FORMAT_EXTENSIBLE};
+pub use header::{header_frame, lead_samples, HeaderFrame};
+pub(crate) use header::{match_header_frame, WAVE_FORMAT_EXTENSIBLE};
 pub use location::{decode_location, encode_location, sanitize_filename, stick_path};
-pub use transcode::{probe, shift_of, transcode, SourceInfo};
+pub use transcode::{probe, shift_for, shift_of, transcode, SourceInfo};
 pub use xml::CDJSAFE_FOLDER_NAME;
 
 use anyhow::Context;
