@@ -143,17 +143,23 @@ pub struct PlanTrack {
 }
 
 /// What rekordbox 7 writes into `PIONEER/rekordbox/` beside `export.pdb`: the
-/// OneLibrary database with its `-wal` and `-shm`, and `exportExt.pdb`, the
-/// Device Library's extension tables (My Tags), which expressport never
-/// writes. Left next to a new `export.pdb` they describe rekordbox's old
-/// library, which rekordbox reports as "a library inconsistency on the
-/// device" and OneLibrary players show instead of ours (issue #208). With
+/// OneLibrary database with its `-wal` and `-shm`, `exportExt.pdb`, the
+/// Device Library's extension tables (My Tags), and since 7.3 the sync
+/// baseline `exportSyncCore.db` with its `-wal` and `-shm`. Left next to a
+/// new `export.pdb` they describe rekordbox's old library, which rekordbox
+/// reports as "a library inconsistency on the device" and OneLibrary players
+/// show instead of ours (issue #208). A stale baseline is worse: rekordbox
+/// 7.3 then writes an empty OneLibrary without a word, where without one it
+/// converts our `export.pdb` in full (issue #402). With
 /// [`Options::onelibrary`] the database is replaced and the rest removed.
-pub const ONELIBRARY_FILES: [&str; 4] = [
+pub const ONELIBRARY_FILES: [&str; 7] = [
     "exportLibrary.db",
     "exportLibrary.db-wal",
     "exportLibrary.db-shm",
     EXT_FILE,
+    "exportSyncCore.db",
+    "exportSyncCore.db-wal",
+    "exportSyncCore.db-shm",
 ];
 
 /// The Device Library's My Tags, which [`Options::my_tags`] writes.
@@ -1357,9 +1363,9 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
     Ok(report)
 }
 
-/// Remove rekordbox's OneLibrary and `exportExt.pdb` once our `export.pdb` is
-/// on the stick, and not before: until then they match the old one (issue
-/// #208). Whichever of [`ONELIBRARY_FILES`] is there goes, also one rekordbox
+/// Remove rekordbox's OneLibrary, `exportExt.pdb`, and sync baseline once our
+/// `export.pdb` is on the stick, and not before: until then they match the
+/// old one (issues #208, #402). Whichever of [`ONELIBRARY_FILES`] is there goes, also one rekordbox
 /// wrote after the plan, except an `exportExt.pdb` this run wrote. A file the
 /// system does not let us remove is counted, since an error would lose the
 /// report of a run that has written `export.pdb`. Their `._` files go with
@@ -1379,7 +1385,8 @@ fn remove_onelibrary(rb_dir: &Path, report: &mut Report) {
 /// [`remove_onelibrary`] and for the same reason. rekordbox's `-wal` and
 /// `-shm` go first: SQLite would replay an old write-ahead log into the new
 /// database. `exportExt.pdb` goes too unless this run wrote it, since it
-/// lists rekordbox's My Tags for rekordbox's track ids.
+/// lists rekordbox's My Tags for rekordbox's track ids, and so does the sync
+/// baseline, which describes the library before ours.
 fn replace_onelibrary(rb_dir: &Path, db: &[u8], report: &mut Report) -> anyhow::Result<()> {
     for name in stale_files(report).filter(|&n| n != onelibrary::FILE) {
         match fsname::remove_file(&rb_dir.join(name)) {

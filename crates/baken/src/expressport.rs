@@ -158,7 +158,7 @@ fn print_plan(plan: &Plan) {
         }
     } else if onelibrary.contains(&"exportLibrary.db") {
         println!(
-            "{} This stick also carries rekordbox's OneLibrary ({}). Without --onelibrary expressport writes the Device Library only, so writing export.pdb removes them. OneLibrary players (CDJ-3000X, XDJ-AZ, OPUS-QUAD, OMNIS-DUO) will then show \"OneLibrary not found\" instead of rekordbox's old library.",
+            "{} This stick also carries rekordbox's OneLibrary ({}). Without --onelibrary expressport writes the Device Library only, so writing export.pdb removes them. OneLibrary players (CDJ-3000X, XDJ-AZ, OPUS-QUAD, OMNIS-DUO) will then show \"OneLibrary not found\" instead of rekordbox's old library, until rekordbox 7.3 or later builds one from the new export.pdb when the stick is connected to it. --onelibrary writes one now.",
             style("⚠").yellow(),
             onelibrary.join(", ")
         );
