@@ -1,7 +1,8 @@
-//! rekordbox's OneLibrary and `exportExt.pdb` on a stick whose library
-//! expressport replaces (#208): the plan lists them, writing `export.pdb`
-//! removes them, and a dry run, a cancel or a failed run leaves them. With
-//! `Options::onelibrary` the database is replaced by ours instead (#139).
+//! rekordbox's OneLibrary, `exportExt.pdb`, and sync baseline on a stick whose
+//! library expressport replaces (#208, #402): the plan lists them, writing
+//! `export.pdb` removes them, and a dry run, a cancel or a failed run leaves
+//! them. With `Options::onelibrary` the database is replaced by ours instead
+//! (#139).
 
 use baken_core::CancelToken;
 use baken_export::{export, plan, Options, ONELIBRARY_FILES};
@@ -32,8 +33,8 @@ fn write_wav(path: &Path) {
 }
 
 /// A one-track collection and a stick rekordbox exported to: its
-/// `export.pdb`, OneLibrary and `exportExt.pdb`, the AppleDouble files of two
-/// of them, and the `RBFLTR.DAT` a player writes.
+/// `export.pdb`, OneLibrary, `exportExt.pdb`, and the 7.3 sync baseline, the
+/// AppleDouble files of two of them, and the `RBFLTR.DAT` a player writes.
 fn rekordbox_stick(name: &str) -> (PathBuf, Options) {
     let root = std::env::temp_dir().join(format!("baken-onelibrary-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -90,14 +91,19 @@ fn the_plan_lists_them_and_leaves_them_alone() {
     // all a dry run does is plan
     assert_eq!(left(&opts), ONELIBRARY_FILES);
 
-    for f in ["exportLibrary.db-wal", "exportLibrary.db-shm"] {
+    for f in [
+        "exportLibrary.db-wal",
+        "exportLibrary.db-shm",
+        "exportSyncCore.db-wal",
+        "exportSyncCore.db-shm",
+    ] {
         std::fs::remove_file(rb(&opts).join(f)).unwrap();
     }
     assert_eq!(
         plan(&opts).unwrap().onelibrary_files,
-        ["exportLibrary.db", "exportExt.pdb"]
+        ["exportLibrary.db", "exportExt.pdb", "exportSyncCore.db"]
     );
-    for f in ["exportLibrary.db", "exportExt.pdb"] {
+    for f in ["exportLibrary.db", "exportExt.pdb", "exportSyncCore.db"] {
         std::fs::remove_file(rb(&opts).join(f)).unwrap();
     }
     assert!(plan(&opts).unwrap().onelibrary_files.is_empty());
@@ -109,7 +115,7 @@ fn writing_export_pdb_removes_them_and_their_apple_double_files() {
     let (root, opts) = rekordbox_stick("export");
     let report = export(&plan(&opts).unwrap(), &(), &CancelToken::new()).unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
-    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (4, 0));
+    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (7, 0));
     assert!(left(&opts).is_empty());
     let rb = rb(&opts);
     assert!(!rb.join("._exportLibrary.db").exists() && !rb.join("._exportExt.pdb").exists());
@@ -151,7 +157,7 @@ fn a_file_that_cannot_be_removed_is_counted_and_the_run_goes_on() {
     std::fs::remove_file(&ext).unwrap();
     std::fs::create_dir(&ext).unwrap();
     let report = export(&plan(&opts).unwrap(), &(), &CancelToken::new()).unwrap();
-    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (3, 1));
+    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (6, 1));
     assert_eq!(left(&opts), ["exportExt.pdb"]);
     assert_eq!(report.tracks_in_database, 1);
     std::fs::remove_dir_all(&root).unwrap();
@@ -173,7 +179,7 @@ fn with_the_option_the_database_is_replaced() {
     let report = export(&p, &(), &CancelToken::new()).unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
     assert!(report.onelibrary_written, "{:?}", report.onelibrary_error);
-    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (3, 0));
+    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (6, 0));
     assert_eq!(left(&opts), ["exportLibrary.db"]);
     let db = std::fs::read(rb(&opts).join("exportLibrary.db")).unwrap();
     assert_eq!(db.len() % 4096, 0);
@@ -199,7 +205,7 @@ fn a_stale_log_that_stays_keeps_the_database_off_the_stick() {
     assert!(!report.onelibrary_written);
     let error = report.onelibrary_error.unwrap();
     assert!(error.contains("exportLibrary.db-wal"), "{error}");
-    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (3, 1));
+    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (6, 1));
     assert_eq!(left(&opts), ["exportLibrary.db-wal"]);
     assert_eq!(report.tracks_in_database, 1);
     std::fs::remove_dir_all(&root).unwrap();
@@ -234,7 +240,7 @@ fn with_my_tags_export_ext_is_replaced() {
     );
     let report = export(&p, &(), &CancelToken::new()).unwrap();
     assert!(report.my_tags_written, "{:?}", report.my_tags_error);
-    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (3, 0));
+    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (6, 0));
     assert_eq!(left(&opts), ["exportExt.pdb"]);
     let ext = std::fs::read(rb(&opts).join("exportExt.pdb")).unwrap();
     assert_eq!(ext.len() % 4096, 0);
@@ -291,7 +297,7 @@ fn export_ext_that_cannot_be_written_is_reported() {
     let report = export(&plan(&opts).unwrap(), &(), &CancelToken::new()).unwrap();
     assert!(!report.my_tags_written);
     assert!(report.my_tags_error.is_some());
-    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (3, 1));
+    assert_eq!((report.onelibrary_removed, report.onelibrary_kept), (6, 1));
     assert_eq!(report.tracks_in_database, 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
