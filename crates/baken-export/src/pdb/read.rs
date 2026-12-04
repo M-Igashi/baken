@@ -11,6 +11,7 @@ use super::string::decode;
 use super::Export;
 
 const TRACKS: u32 = 0;
+const ARTISTS: u32 = 2;
 const COLORS: u32 = 6;
 const HISTORY_LISTS: u32 = 11;
 const HISTORY_ENTRIES: u32 = 12;
@@ -105,6 +106,95 @@ impl PlayerHistory {
     }
 }
 
+/// One play in a player's history, described by the stick's track row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryTrack {
+    pub title: String,
+    /// Empty when the track has no artist.
+    pub artist: String,
+    /// The audio file's path on the stick, from its root.
+    pub path: String,
+    /// Length in seconds.
+    pub duration: u32,
+}
+
+/// A history list a player recorded on the stick (`HISTORY 001`), with its
+/// plays in the order they were recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryList {
+    pub name: String,
+    /// `None` for a play whose track row is gone, kept so that the order of
+    /// the others holds.
+    pub plays: Vec<Option<HistoryTrack>>,
+}
+
+/// The play history on the stick, list by list in the order of their ids,
+/// for reading a set back after a gig. The rows hold the order of the plays
+/// only: no time and no player (issue #286). Empty when there is none or
+/// `pdb` does not parse.
+pub fn history(pdb: &[u8]) -> Vec<HistoryList> {
+    let Some(lists) = live_rows(pdb, HISTORY_LISTS) else {
+        return Vec::new();
+    };
+    let entries = live_rows(pdb, HISTORY_ENTRIES).unwrap_or_default();
+    let artists = artist_names(pdb);
+    let tracks: HashMap<u32, HistoryTrack> = track_rows(pdb)
+        .into_iter()
+        .map(|t| {
+            let artist = artists.get(&t.artist_id).cloned().unwrap_or_default();
+            let track = HistoryTrack {
+                title: t.title,
+                artist,
+                path: t.path,
+                duration: t.duration,
+            };
+            (t.id, track)
+        })
+        .collect();
+    let mut lists: Vec<(u32, String)> = lists
+        .into_iter()
+        .filter_map(|row| Some((u32_at(row, 0)?, decode(row, 4)?.0)))
+        .collect();
+    lists.sort_by_key(|&(id, _)| id);
+    lists
+        .into_iter()
+        .map(|(id, name)| {
+            let mut plays: Vec<(u32, u32)> = entries
+                .iter()
+                .filter_map(|row| Some((u32_at(row, 0)?, u32_at(row, 4)?, u32_at(row, 8)?)))
+                .filter(|&(_, list, _)| list == id)
+                .map(|(track, _, index)| (index, track))
+                .collect();
+            plays.sort_by_key(|&(index, _)| index);
+            HistoryList {
+                name,
+                plays: plays
+                    .into_iter()
+                    .map(|(_, track)| tracks.get(&track).cloned())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// Artist names by id. rekordbox writes a row with a one-byte name offset
+/// (subtype 0x60) and, for a name further into the row, one with a two-byte
+/// offset (0x64).
+fn artist_names(pdb: &[u8]) -> HashMap<u32, String> {
+    live_rows(pdb, ARTISTS)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            let offset = match u16_at(r, 0)? {
+                0x60 => *r.get(9)? as usize,
+                0x64 => u16_at(r, 0x0a)?,
+                _ => return None,
+            };
+            Some((u32_at(r, 4)?, decode(r, offset)?.0))
+        })
+        .collect()
+}
+
 /// [`Preferences`] as the stick's `export.pdb` holds them, with the parts it
 /// holds in a form baken does not know (or not at all) left at rekordbox's
 /// defaults and named in the second value. `None` when `pdb` does not parse.
@@ -190,11 +280,14 @@ pub fn artwork_ids(pdb: &[u8]) -> HashMap<String, u32> {
 struct TrackRow {
     id: u32,
     artwork_id: u32,
+    artist_id: u32,
+    duration: u32,
+    title: String,
     path: String,
 }
 
-/// The live track rows' id, artwork id and stick path (string 20). Rows of
-/// another layout are passed over.
+/// The live track rows' id, artwork id, artist id, length, title (string 17)
+/// and stick path (string 20). Rows of another layout are passed over.
 fn track_rows(pdb: &[u8]) -> Vec<TrackRow> {
     live_rows(pdb, TRACKS)
         .unwrap_or_default()
@@ -204,6 +297,14 @@ fn track_rows(pdb: &[u8]) -> Vec<TrackRow> {
             Some(TrackRow {
                 id: u32_at(r, 0x48)?,
                 artwork_id: u32_at(r, 0x1c)?,
+                artist_id: u32_at(r, 0x44)?,
+                duration: u16_at(r, 0x54)? as u32,
+                // A title that does not decode must not cost the row its
+                // path, which the carried history and artwork depend on.
+                title: u16_at(r, 0x5e + 2 * 17)
+                    .and_then(|o| decode(r, o))
+                    .map(|d| d.0)
+                    .unwrap_or_default(),
                 path: decode(r, u16_at(r, 0x5e + 2 * 20)?)?.0,
             })
         })
@@ -300,6 +401,75 @@ mod tests {
         assert_eq!(
             h.entry_rows.iter().map(|e| e.2).collect::<Vec<_>>(),
             (1..=24).collect::<Vec<_>>()
+        );
+    }
+
+    /// A set read back for a tracklist: plays in their order with title,
+    /// artist, path and length; a play whose track row is gone stays as
+    /// `None`; lists come in id order.
+    #[test]
+    fn history_reads_each_play_with_its_track() {
+        let track = |id, artist_id, title: &str, path: &str| Row {
+            id,
+            artist_id,
+            duration_seconds: 300 + id as u16,
+            title: title.into(),
+            file_path: path.into(),
+            ..Default::default()
+        };
+        let model = Export {
+            tracks: vec![
+                track(1, 7, "Inception Report", "/Contents/a.flac"),
+                track(2, 0, "Yellow", "/Contents/b.flac"),
+            ],
+            artists: vec![(7, "Rødhåd".into())],
+            history_lists: vec![(2, "HISTORY 002".into()), (1, "HISTORY 001".into())],
+            history_entries: vec![(2, 1, 2), (1, 1, 1), (9, 1, 3), (1, 2, 1)],
+            ..Default::default()
+        };
+        let lists = history(&super::super::write(&model).unwrap());
+        let names: Vec<&str> = lists.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["HISTORY 001", "HISTORY 002"]);
+        let first = &lists[0].plays;
+        assert_eq!(first.len(), 3);
+        assert_eq!(
+            first[0],
+            Some(HistoryTrack {
+                title: "Inception Report".into(),
+                artist: "Rødhåd".into(),
+                path: "/Contents/a.flac".into(),
+                duration: 301,
+            })
+        );
+        assert_eq!(
+            first[1]
+                .as_ref()
+                .map(|t| (t.title.as_str(), t.artist.as_str())),
+            Some(("Yellow", ""))
+        );
+        assert_eq!(first[2], None);
+        assert_eq!(lists[1].plays.len(), 1);
+        assert!(history(&[]).is_empty());
+    }
+
+    /// rekordbox's own rows on the reference stick: every play resolves, with
+    /// the artist from the artists table.
+    #[test]
+    fn history_reads_rekordboxs_rows() {
+        let Some(pdb) = fixture(STICK) else {
+            return;
+        };
+        let lists = history(&pdb);
+        assert_eq!(lists.len(), 1);
+        let plays = &lists[0].plays;
+        assert_eq!(plays.len(), 24);
+        assert!(plays.iter().all(|p| p
+            .as_ref()
+            .is_some_and(|t| !t.title.is_empty() && !t.artist.is_empty() && t.duration > 0)));
+        let first = plays[0].as_ref().unwrap();
+        assert_eq!(
+            (first.artist.as_str(), first.title.as_str(), first.duration),
+            ("Rødhåd", "Inception Report", 383)
         );
     }
 
