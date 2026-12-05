@@ -46,7 +46,8 @@ pub const MAX_PLAUSIBLE_LOUDNESS: f64 = 0.0;
 /// Processing method for the file
 #[derive(Debug, Clone, PartialEq)]
 pub enum GainMethod {
-    /// Lossless files processed with ffmpeg volume filter
+    /// Lossless files at the exact gain: uncompressed WAV and AIFF scaled in
+    /// place, FLAC and ALAC through ffmpeg's volume filter
     FfmpegLossless,
     /// MP3 files with enough headroom for lossless gain (1.5dB steps)
     Mp3Lossless,

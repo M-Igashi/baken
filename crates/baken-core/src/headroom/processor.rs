@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 
 use super::analyzer::{AudioAnalysis, GainMethod};
+use super::pcm;
 use super::replaygain;
 use super::tags::{self, Tags};
 
@@ -343,6 +344,11 @@ pub fn process_file(
     // The ReplayGain tags of a file whose level moved go with it (issue
     // #327); the lossless path drops them while it rewrites the file.
     match analysis.gain_method {
+        // Uncompressed WAV and AIFF are scaled where they lie (issue #411);
+        // FLAC, ALAC and compressed WAV still go through ffmpeg.
+        GainMethod::FfmpegLossless if pcm::handles(file_path) => {
+            pcm::apply_gain(file_path, analysis.effective_gain)
+        }
         GainMethod::FfmpegLossless => apply_gain_ffmpeg(file_path, analysis.effective_gain),
         GainMethod::Mp3Lossless if steps != 0 => {
             mp3rgain::apply_gain(file_path, steps).context("mp3rgain failed to apply MP3 gain")?;

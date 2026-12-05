@@ -9,11 +9,12 @@
 
 use crate::cdjsafe::WAVE_FORMAT_EXTENSIBLE;
 
-const PCM: u16 = 1;
-const IEEE_FLOAT: u16 = 3;
+pub(super) const PCM: u16 = 1;
+pub(super) const IEEE_FLOAT: u16 = 3;
 
 /// What follows the format tag in every `KSDATAFORMAT_SUBTYPE_*` GUID.
-const SUBTYPE_TAIL: [u8; 14] = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71];
+pub(super) const SUBTYPE_TAIL: [u8; 14] =
+    [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71];
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
