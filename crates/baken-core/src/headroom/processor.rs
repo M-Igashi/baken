@@ -144,7 +144,7 @@ const WAV_PCM: &[&str] = &[
 #[derive(Debug, Clone)]
 struct SourceFormat {
     codec: String,
-    /// Meaningful bit depth, or None when ffprobe reports it as 0 / N/A.
+    /// Meaningful bit depth, or None when the file states none.
     bits: Option<u32>,
 }
 
@@ -159,7 +159,7 @@ fn probe_source_format(path: &Path) -> Option<SourceFormat> {
 /// ffmpeg output arguments for a lossless container, preserving the source's
 /// bit depth where the muxer allows it.
 ///
-/// `extension` must already be lowercased. `source` is None when ffprobe could
+/// `extension` must already be lowercased. `source` is None when the file could
 /// not be read, in which case the pre-#74 defaults apply.
 fn output_args(extension: &str, source: Option<&SourceFormat>) -> Vec<String> {
     let pcm_codec = |allowed: &[&str], fallback: &str| {

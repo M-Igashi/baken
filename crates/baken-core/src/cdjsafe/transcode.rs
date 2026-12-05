@@ -1,141 +1,12 @@
 use anyhow::{anyhow, bail, Context, Result};
-use serde::Deserialize;
 use std::path::Path;
+
+use super::source::{probe, SourceInfo};
 
 /// The CDJ-safe output profile (locked in issue #40): 320 kbps CBR MP3 @ 44.1 kHz,
 /// ID3v2.3, soxr very-high resampling, channels preserved.
 pub const SAFE_BITRATE_KBPS: u32 = 320;
 pub const SAFE_SAMPLE_RATE: u32 = 44100;
-
-#[derive(Debug, Clone)]
-pub struct SourceInfo {
-    /// ffprobe's container name: `mp3`, `wav`, `aiff`, `flac`, `ogg`, or
-    /// `mov,mp4,m4a,3gp,3g2,mj2` for every MP4 flavour.
-    pub container: String,
-    pub codec: String,
-    /// The stream's fourcc in an MP4 (`mp4a`, `alac`, `drms` for FairPlay).
-    pub codec_tag: String,
-    /// ffprobe's codec profile: `LC`, `HE-AAC`… for AAC.
-    pub profile: Option<String>,
-    pub sample_rate: u32,
-    pub bitrate_kbps: Option<u32>,
-    /// Bits per sample of PCM, FLAC and ALAC; `None` for lossy codecs.
-    pub bit_depth: Option<u32>,
-    pub channels: u32,
-}
-
-impl SourceInfo {
-    /// Lossy sources take a generation-loss hit when re-encoded; surfaced in
-    /// the run report so the DJ can refresh them from lossless masters.
-    pub fn is_lossy(&self) -> bool {
-        matches!(self.codec.as_str(), "mp3" | "aac")
-    }
-
-    /// Already exactly the safe profile — copy byte-identically instead of
-    /// re-encoding. A byte copy also preserves the source's LAME/Xing header,
-    /// so cue alignment is untouched.
-    pub fn is_compatible_mp3(&self) -> bool {
-        self.codec == "mp3"
-            && self.sample_rate == SAFE_SAMPLE_RATE
-            && self.bitrate_kbps == Some(SAFE_BITRATE_KBPS)
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct ProbeStream {
-    codec_name: Option<String>,
-    codec_tag_string: Option<String>,
-    profile: Option<String>,
-    sample_rate: Option<String>,
-    channels: Option<u32>,
-    // ffprobe types these inconsistently (number for bits_per_sample, string
-    // for bits_per_raw_sample), so both are read untyped.
-    bits_per_sample: Option<serde_json::Value>,
-    bits_per_raw_sample: Option<serde_json::Value>,
-    bit_rate: Option<String>,
-}
-
-fn parse_bits(value: &Option<serde_json::Value>) -> Option<u32> {
-    let bits = match value.as_ref()? {
-        serde_json::Value::Number(n) => n.as_u64()? as u32,
-        serde_json::Value::String(s) => s.parse().ok()?,
-        _ => return None,
-    };
-    // 0 is ffprobe's "not applicable" for bit-packed codecs like FLAC.
-    (bits > 0).then_some(bits)
-}
-
-#[derive(Debug, Deserialize)]
-struct ProbeFormat {
-    format_name: Option<String>,
-    bit_rate: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProbeOutput {
-    streams: Vec<ProbeStream>,
-    format: ProbeFormat,
-}
-
-pub fn probe(path: &Path) -> Result<SourceInfo> {
-    let output = crate::tools::ffprobe()
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            "-select_streams",
-            "a:0",
-        ])
-        .arg(path)
-        .output()
-        .context("Failed to execute ffprobe. Is ffmpeg installed?")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        match stderr.trim() {
-            "" => bail!("ffprobe could not read {}", path.display()),
-            why => bail!("ffprobe could not read {}: {why}", path.display()),
-        }
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let probe: ProbeOutput = serde_json::from_str(&stdout)
-        .with_context(|| format!("ffprobe returned no readable data for {}", path.display()))?;
-
-    let stream = probe
-        .streams
-        .first()
-        .ok_or_else(|| anyhow!("No audio stream in {}", path.display()))?;
-
-    // FLAC and ALAC carry their depth in bits_per_raw_sample; PCM in bits_per_sample.
-    let bit_depth =
-        parse_bits(&stream.bits_per_raw_sample).or_else(|| parse_bits(&stream.bits_per_sample));
-
-    Ok(SourceInfo {
-        container: probe.format.format_name.clone().unwrap_or_default(),
-        codec: stream.codec_name.clone().unwrap_or_default(),
-        codec_tag: stream.codec_tag_string.clone().unwrap_or_default(),
-        profile: stream.profile.clone(),
-        bit_depth,
-        channels: stream.channels.unwrap_or(0),
-        sample_rate: stream
-            .sample_rate
-            .as_deref()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0),
-        // Prefer the audio stream's bit_rate (exact for CBR); the format-level
-        // value includes tag/container overhead and overshoots on short files.
-        bitrate_kbps: stream
-            .bit_rate
-            .as_deref()
-            .or(probe.format.bit_rate.as_deref())
-            .and_then(|s| s.parse::<u32>().ok())
-            .map(|bps| (bps + 500) / 1000),
-    })
-}
 
 /// Samples at 44.1 kHz that rekordbox and the players hear before the first
 /// sample ffmpeg encodes into an MP3 here: LAME's encoder delay (576), the
@@ -162,7 +33,7 @@ fn lag(sample_rate: u32, header: Option<u32>) -> i64 {
     OUTPUT_LEAD - (lead * f64::from(SAFE_SAMPLE_RATE)).round() as i64
 }
 
-/// [`lag`] for `src`, which ffprobe described as `info`.
+/// [`lag`] for `src`, which [`probe`] described as `info`.
 fn source_lag(src: &Path, info: &SourceInfo) -> i64 {
     let header = (info.codec == "mp3")
         .then(|| std::fs::File::open(src).ok())
@@ -306,17 +177,6 @@ fn decode_errors(stderr: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// ffprobe reports bits_per_sample as a number, bits_per_raw_sample as a
-    /// string, and 0 for bit-packed codecs like FLAC.
-    #[test]
-    fn parses_ffprobe_bit_fields() {
-        assert_eq!(parse_bits(&Some(serde_json::json!(16))), Some(16));
-        assert_eq!(parse_bits(&Some(serde_json::json!("24"))), Some(24));
-        assert_eq!(parse_bits(&Some(serde_json::json!(0))), None);
-        assert_eq!(parse_bits(&Some(serde_json::json!("N/A"))), None);
-        assert_eq!(parse_bits(&None), None);
-    }
 
     /// How much later than its source the MP3 plays (issue #374): the new
     /// MP3's whole lead, less a header frame the source already played as

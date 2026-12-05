@@ -242,16 +242,6 @@ struct LoudnormOutput {
     input_tp: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct FfprobeFormat {
-    bit_rate: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FfprobeOutput {
-    format: FfprobeFormat,
-}
-
 /// Codec of the first audio stream from ffmpeg's input dump
 /// ("Stream #0:0 ... Audio: alac (alac / 0x63616C61), 44100 Hz ...").
 fn ensure_codec(expected: bool, path: &Path, found: &Option<String>) -> Result<()> {
@@ -278,7 +268,7 @@ fn parse_stderr_codec(stderr: &str) -> Option<String> {
 
 /// Parse the overall bitrate from ffmpeg's input dump on stderr, e.g.
 /// `  Duration: 00:03:50.32, start: 0.025057, bitrate: 320 kb/s`.
-/// Returns None for "N/A" or unexpected formatting; callers fall back to ffprobe.
+/// Returns None for "N/A" or unexpected formatting; callers fall back to the file's own headers.
 fn parse_stderr_bitrate(stderr: &str) -> Option<u32> {
     stderr
         .lines()
@@ -307,21 +297,9 @@ fn parse_stderr_decode_errors(stderr: &str) -> Option<DecodeErrors> {
     })
 }
 
+/// The bitrate from the file's own headers, when the measurement gave none.
 fn get_bitrate(path: &Path) -> Option<u32> {
-    let output = crate::tools::ffprobe()
-        .args(["-v", "quiet", "-print_format", "json", "-show_format"])
-        .arg(path)
-        .output()
-        .ok()?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let probe: FfprobeOutput = serde_json::from_str(&stdout).ok()?;
-
-    probe
-        .format
-        .bit_rate
-        .and_then(|br| br.parse::<u32>().ok())
-        .map(|bps| bps / 1000) // Convert to kbps
+    crate::cdjsafe::probe(path).ok()?.bitrate_kbps
 }
 
 /// How the delivery True Peak ceiling is selected per file.
@@ -608,7 +586,7 @@ fn measure_ffmpeg(path: &Path) -> Result<Measurement> {
     };
 
     // The loudnorm run's stderr already contains the bitrate in the input
-    // dump; reuse it to avoid spawning ffprobe per file (issue #47).
+    // dump; reuse it rather than read the file again (issue #47).
     let bitrate_kbps = if codec.is_lossy() {
         parse_stderr_bitrate(&stderr).or_else(|| get_bitrate(path))
     } else {

@@ -83,7 +83,7 @@ impl Verdict {
 struct Row {
     format: Format,
     extensions: &'static [&'static str],
-    /// Empty for lossy formats, whose depth ffprobe does not report.
+    /// Empty for lossy formats, which have no bit depth.
     bit_depths: &'static [u32],
     sample_rates: &'static [u32],
     /// Lossy formats: the bitrate range, both ends included.
