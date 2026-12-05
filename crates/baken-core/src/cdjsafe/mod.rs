@@ -9,6 +9,7 @@ pub mod check;
 mod header;
 mod location;
 mod matrix;
+mod source;
 mod spectrum;
 mod transcode;
 mod xml;
@@ -16,7 +17,8 @@ mod xml;
 pub use header::{header_frame, lead_samples, HeaderFrame};
 pub(crate) use header::{match_header_frame, WAVE_FORMAT_EXTENSIBLE};
 pub use location::{decode_location, encode_location, sanitize_filename, stick_path};
-pub use transcode::{probe, shift_for, shift_of, transcode, SourceInfo};
+pub use source::{probe, SourceInfo};
+pub use transcode::{shift_for, shift_of, transcode};
 pub use xml::CDJSAFE_FOLDER_NAME;
 
 use anyhow::Context;
@@ -447,7 +449,7 @@ fn process_track(src: &SourceTrack, dst: &Path) -> anyhow::Result<(Action, f64)>
     if let (Ok(a), Ok(b)) = (src_path.canonicalize(), dst.canonicalize()) {
         anyhow::ensure!(a != b, "the output {} is the source itself", dst.display());
     }
-    let info: SourceInfo = transcode::probe(src_path)?;
+    let info: SourceInfo = source::probe(src_path)?;
 
     if info.is_compatible_mp3() {
         fs::copy(src_path, dst).context("Failed to copy")?;

@@ -9,7 +9,11 @@ use crate::progress::with_bar;
 use crate::report::print_counts;
 
 pub fn run(args: &CdjsafeArgs) -> Result<()> {
-    baken_core::check_ffmpeg()?;
+    // `--check` reads the files' own headers and decodes in-process; only a
+    // conversion needs ffmpeg (issue #414).
+    if !args.check {
+        baken_core::check_ffmpeg()?;
+    }
 
     let plan = cdjsafe::plan_playlists(&args.xml, &args.playlist)?;
     print_skipped(&plan);

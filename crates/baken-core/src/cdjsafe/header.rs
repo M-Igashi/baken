@@ -1,5 +1,5 @@
-//! What ffprobe does not say about a file, read from its first bytes: the WAV
-//! format tag (ffprobe reports the subformat of `WAVE_FORMAT_EXTENSIBLE`), the
+//! What [`super::probe`] does not say about a file, read from its first bytes: the WAV
+//! format tag (`probe` gives the subformat of `WAVE_FORMAT_EXTENSIBLE`), the
 //! AIFF-C compression type, and whether an MP3 is VBR without a Xing or VBRI
 //! header.
 
@@ -34,7 +34,7 @@ pub struct Header {
     pub vbr_without_header: bool,
 }
 
-/// `is_mp3` from ffprobe, so PCM that happens to look like frame syncs is
+/// `is_mp3` from [`super::probe`], so PCM that happens to look like frame syncs is
 /// never walked as MP3.
 pub fn read(path: &Path, is_mp3: bool) -> Header {
     let Some(buf) = window(path, 0) else {

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::header;
 use super::location::stick_path;
 use super::matrix;
+use super::source::{self, SourceInfo};
 use super::spectrum;
-use super::transcode::{self, SourceInfo};
 use super::{Plan, SkippedTrack};
 use crate::{CancelToken, Error, Progress, Result};
 
@@ -29,7 +29,7 @@ pub enum Format {
     Flac,
     /// Apple Lossless in an MP4 container.
     Alac,
-    /// Anything else, as `<container>/<codec>` from ffprobe (`ogg/vorbis`,
+    /// Anything else, as `<container>/<codec>` from [`super::probe`] (`ogg/vorbis`,
     /// `asf/wmav2`, `caf/alac`).
     Other(String),
 }
@@ -40,9 +40,9 @@ pub struct Facts {
     pub format: Format,
     /// File extension, lowercase and without the dot; players go by it.
     pub extension: String,
-    /// ffprobe's codec name (`pcm_s24le`, `flac`, `mp3`…).
+    /// Codec name as ffprobe spells it (`pcm_s24le`, `flac`, `mp3`…).
     pub codec: String,
-    /// AAC profile from ffprobe (`LC`, `HE-AAC`…).
+    /// AAC profile (`LC`, `HE-AAC`…).
     pub aac_profile: Option<String>,
     pub sample_rate: u32,
     /// Bits per sample of PCM, FLAC and ALAC.
@@ -68,7 +68,7 @@ pub struct TrackCheck {
     pub location: String,
     /// Where a rekordbox export puts the file: `/Contents/<Artist>/<Album>/<file>`.
     pub stick_path: String,
-    /// `Err` with ffprobe's message when the file cannot be read at all.
+    /// `Err` with the reason when the file cannot be read at all.
     pub facts: std::result::Result<Facts, String>,
     /// One per [`Player::ALL`], in that order.
     pub verdicts: Vec<Verdict>,
@@ -120,7 +120,7 @@ impl CheckReport {
         self.count(|t| t.facts.is_ok() && matches!(t.verdict(player), Verdict::Unknown(_)))
     }
 
-    /// Tracks ffprobe could not read.
+    /// Tracks that could not be read.
     pub fn unreadable(&self) -> usize {
         self.count(|t| t.facts.is_err())
     }
@@ -143,7 +143,7 @@ impl CheckReport {
 
 /// Probe every reachable track of `plan` and say what each class of player
 /// will do with it, and decode the MP3 and AAC files to see where their audio
-/// stops. Needs ffprobe, like [`super::convert`].
+/// stops. Reads the files only; nothing external is run.
 pub fn check(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Result<CheckReport> {
     let total = plan.sources.len();
     let done = AtomicUsize::new(0);
@@ -155,7 +155,7 @@ pub fn check(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Resu
                 return None;
             }
             let path = Path::new(&src.location);
-            let facts = transcode::probe(path)
+            let facts = source::probe(path)
                 .map(|info| facts(path, &info))
                 .map_err(|e| format!("{e:#}"));
             let file_name = path
