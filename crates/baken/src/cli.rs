@@ -295,7 +295,7 @@ fn print_final_summary(attempted: &[AudioAnalysis], outcome: &ApplyOutcome) {
 
     let summary = AnalysisSummary::from_analyses(&processed);
     report::print_counts(&[
-        (summary.lossless_count, "lossless files (ffmpeg)"),
+        (summary.lossless_count, "lossless files"),
         (summary.mp3_lossless_count, "MP3 files (native, lossless)"),
         (
             summary.aac_lossless_count,

@@ -139,10 +139,10 @@ pub fn restore(path: &Path, tags: &Tags) -> Result<()> {
 // ------------------------------------------------------------------ ID3 ---
 
 /// One chunk of a RIFF/FORM container: its id and the span of its payload.
-struct Chunk {
-    id: [u8; 4],
-    start: u64,
-    len: u64,
+pub(super) struct Chunk {
+    pub(super) id: [u8; 4],
+    pub(super) start: u64,
+    pub(super) len: u64,
 }
 
 impl Chunk {
@@ -152,7 +152,7 @@ impl Chunk {
     }
 
     /// The payload, read whole: only for the small chunks carried here.
-    fn read(&self, file: &mut File) -> io::Result<Vec<u8>> {
+    pub(super) fn read(&self, file: &mut File) -> io::Result<Vec<u8>> {
         let mut payload = vec![0u8; self.len as usize];
         file.seek(SeekFrom::Start(self.start))?;
         file.read_exact(&mut payload)?;
@@ -160,7 +160,7 @@ impl Chunk {
     }
 }
 
-fn is_id3_chunk(id: &[u8; 4]) -> bool {
+pub(super) fn is_id3_chunk(id: &[u8; 4]) -> bool {
     id.eq_ignore_ascii_case(b"id3 ")
 }
 
@@ -175,7 +175,7 @@ fn is_bext_chunk(id: &[u8; 4]) -> bool {
 /// Walk the chunk headers, reading no payload. A length running past the end
 /// of the file is clamped rather than rejected, so a container truncated mid
 /// chunk still round-trips every byte it does have.
-fn chunk_table(file: &mut File, big_endian: bool) -> io::Result<Vec<Chunk>> {
+pub(super) fn chunk_table(file: &mut File, big_endian: bool) -> io::Result<Vec<Chunk>> {
     let end = file.seek(SeekFrom::End(0))?;
     let mut table = Vec::new();
     let mut pos = 12;

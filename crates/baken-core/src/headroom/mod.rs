@@ -1,6 +1,7 @@
 //! Loudness analysis and gain application (`baken headroom`).
 
 mod analyzer;
+mod pcm;
 mod processor;
 mod replaygain;
 mod report;

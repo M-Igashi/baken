@@ -32,7 +32,7 @@ pub fn print_analysis_report(analyses: &[AudioAnalysis]) {
     let sections: &[(GainMethod, &str, &Style)] = &[
         (
             GainMethod::FfmpegLossless,
-            "lossless files (ffmpeg, precise gain)",
+            "lossless files (precise gain)",
             &lossless_style,
         ),
         (
