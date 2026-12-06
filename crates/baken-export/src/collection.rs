@@ -20,7 +20,7 @@ pub struct Cue {
     pub kind: u32,
     pub start: f64,
     pub end: Option<f64>,
-    /// -1 memory cue, 0..=7 hot cue A..H.
+    /// -1 memory cue, 0..=15 hot cue A..P.
     pub num: i32,
     pub rgb: Option<(u8, u8, u8)>,
     /// `Name` started with [`ACTIVE_LOOP_MARKER`], which is not kept in `name`.
