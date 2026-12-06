@@ -11,9 +11,10 @@ const MEMORY: u32 = 0;
 const NO_LOOP: u32 = 0xFFFF_FFFF;
 /// `PCPT` status of an active loop; every other entry has 0.
 const ACTIVE_LOOP: u32 = 4;
-/// Hot cues A to H are `Num` 0..=7.
-const HOT_CUES: i32 = 8;
-/// A to C go into the `.DAT` `PCOB`, D to H into the `.EXT` one.
+/// Hot cues A to P are `Num` 0..=15: rekordbox 7 has sixteen (two banks of
+/// eight on the pads), stored as `djmdCue.Kind` 1-3 and 5-17.
+const HOT_CUES: i32 = 16;
+/// A to C go into the `.DAT` `PCOB`, D to P into the `.EXT` one.
 const DAT_HOT_CUES: i32 = 3;
 
 fn ms(seconds: f64) -> u32 {
@@ -24,7 +25,7 @@ fn ms(seconds: f64) -> u32 {
 /// the XML `POSITION_MARK` order (its database order); the prev/next chain
 /// in `PCPT` then simply follows list position. Verified on a real export
 /// whose memory cues were neither ascending nor descending in time.
-/// Hot cues past H, which an XML from another tool can carry, are dropped.
+/// Hot cues past P, which an XML from another tool can carry, are dropped.
 fn split(cues: &[Cue]) -> (Vec<&Cue>, Vec<&Cue>) {
     let (mut hot, mut mem): (Vec<&Cue>, Vec<&Cue>) = cues
         .iter()
@@ -222,7 +223,7 @@ pub enum Kind {
 
 /// The cue sections of one analysis file in rekordbox's order: `PCOB` hot,
 /// `PCOB` memory, and in the `.EXT` also `PCO2` hot and `PCO2` memory. The
-/// `.DAT` `PCOB` holds hot cues A to C and the `.EXT` one D to H (its memory
+/// `.DAT` `PCOB` holds hot cues A to C and the `.EXT` one D to P (its memory
 /// list stays empty); `PCO2` lists them all. Verified on a real export with
 /// hot cues A and G. The active loop is marked in the `.DAT` memory list only;
 /// rekordbox's `PCP2` entry for it carries no flag.
@@ -314,15 +315,32 @@ mod tests {
     }
 
     #[test]
-    fn hot_cues_past_h_are_dropped() {
-        let cues = [cue(1.0, 7), cue(2.0, 8)];
+    fn hot_cues_i_to_p_go_to_the_ext_lists() {
+        // H, I and P: all three in the `.EXT` `PCOB` and `PCO2`, numbered
+        // 8, 9 and 16 as the slots continue past H; none in the `.DAT`.
+        let cues = [cue(1.0, 7), cue(2.0, 8), cue(3.0, 15)];
         let ext = sections(Kind::Ext, &cues, 0.0);
-        assert_eq!(&ext[0].bytes[18..20], &[0, 1]);
-        assert_eq!(&ext[2].bytes[16..18], &[0, 1]);
+        assert_eq!(&ext[0].bytes[18..20], &[0, 3]);
+        assert_eq!(&ext[2].bytes[16..18], &[0, 3]);
+        // Each list runs in reverse XML order: P, I, H.
+        let pcpt = |i: usize| &ext[0].bytes[24 + i * 56 + 12..24 + i * 56 + 16];
+        assert_eq!(
+            [pcpt(0), pcpt(1), pcpt(2)],
+            [&[0, 0, 0, 16][..], &[0, 0, 0, 9], &[0, 0, 0, 8]]
+        );
+        assert_eq!(&ext[2].bytes[32..36], &[0, 0, 0, 16]);
         assert_eq!(
             sections(Kind::Dat, &cues, 0.0)[0].bytes,
             pcob(HOT, &[], None).bytes
         );
+    }
+
+    #[test]
+    fn hot_cues_past_p_are_dropped() {
+        let cues = [cue(1.0, 15), cue(2.0, 16)];
+        let ext = sections(Kind::Ext, &cues, 0.0);
+        assert_eq!(&ext[0].bytes[18..20], &[0, 1]);
+        assert_eq!(&ext[2].bytes[16..18], &[0, 1]);
     }
 
     #[test]
