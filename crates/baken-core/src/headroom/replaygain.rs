@@ -39,7 +39,7 @@ pub(super) fn ffmpeg_args() -> Vec<String> {
 }
 
 /// Whether a tag of this name describes the level of the audio.
-fn is_gain_name(name: &str) -> bool {
+pub(super) fn is_gain_name(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     name.starts_with("REPLAYGAIN_") || name.starts_with("R128_")
 }
@@ -66,7 +66,7 @@ pub(super) fn is_gain_free_form(item: &[u8]) -> bool {
 
 /// Length of the ID3v2 tag `head` starts with, header included; `None`
 /// without one.
-fn id3v2_len(head: &[u8]) -> Option<usize> {
+pub(super) fn id3v2_len(head: &[u8]) -> Option<usize> {
     let head = head.get(..10)?;
     if &head[..3] != b"ID3" || head[6..].iter().any(|b| b & 0x80 != 0) {
         return None;
