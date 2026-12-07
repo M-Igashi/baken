@@ -18,6 +18,14 @@ use super::{flac, pcm};
 /// ask for, and unlike `access(W_OK)` it is not fooled by the synthesised
 /// permissions on volumes mounted `noowners` (baken-mac#32). Nothing is
 /// truncated: the handle is opened for writing and dropped.
+/// Whether the gain of `analysis` is written by ffmpeg: ALAC and compressed
+/// WAV, the lossless formats baken does not rewrite itself yet.
+pub fn gains_with_ffmpeg(analysis: &AudioAnalysis) -> bool {
+    analysis.gain_method == GainMethod::FfmpegLossless
+        && !pcm::handles(&analysis.path)
+        && !flac::handles(&analysis.path)
+}
+
 pub fn is_writable(path: &Path) -> bool {
     OpenOptions::new().write(true).open(path).is_ok()
 }
@@ -259,7 +267,7 @@ fn apply_gain_ffmpeg(file_path: &Path, gain_db: f64) -> Result<()> {
 
     let output = cmd
         .output()
-        .context("Failed to execute ffmpeg for gain adjustment")?;
+        .context("Failed to run ffmpeg, which writes the gain of ALAC and compressed WAV")?;
 
     if !output.status.success() {
         let _ = fs::remove_file(&temp_path);

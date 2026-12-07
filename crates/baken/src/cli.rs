@@ -46,8 +46,6 @@ fn run_headroom(args: &HeadroomArgs) -> Result<()> {
     // last so the network call never delays startup (issue #46).
     let update_check = (!args.no_update_check).then(updater::spawn_check);
 
-    baken_core::check_ffmpeg()?;
-
     let tp_mode = args.tp_mode();
     let gain_mode = args.gain_mode();
     print_tp_target_banner(tp_mode, gain_mode);
@@ -180,7 +178,10 @@ fn run_interactive(tp_mode: TpTargetMode, gain_mode: GainMode) -> Result<()> {
         return Ok(());
     }
 
-    let files_to_process = drop_unwritable(headroom::select_processable(&all_analyses, true));
+    let files_to_process = drop_without_ffmpeg(drop_unwritable(headroom::select_processable(
+        &all_analyses,
+        true,
+    )));
     if files_to_process.is_empty() {
         println!("{} No files to process.", style("ℹ").blue());
         return Ok(());
@@ -237,10 +238,10 @@ fn run_scriptable(cli: &HeadroomArgs, tp_mode: TpTargetMode, gain_mode: GainMode
         return Ok(());
     }
 
-    let files_to_process = drop_unwritable(headroom::select_processable(
+    let files_to_process = drop_without_ffmpeg(drop_unwritable(headroom::select_processable(
         &all_analyses,
         cli.lossless_enabled(),
-    ));
+    )));
     if files_to_process.is_empty() {
         println!(
             "{} No files to process with current flags.",
@@ -465,6 +466,41 @@ fn drop_unwritable(files: Vec<AudioAnalysis>) -> Vec<AudioAnalysis> {
     files
         .into_iter()
         .filter(|a| !blocked.contains(&a.path))
+        .collect()
+}
+
+/// ffmpeg is optional: only ALAC and compressed WAV still need it for their
+/// gain (issue #410). Without a working ffmpeg those files are named and left
+/// out before anything is backed up, and count as failed in the exit code.
+fn drop_without_ffmpeg(files: Vec<AudioAnalysis>) -> Vec<AudioAnalysis> {
+    let needing: Vec<&Path> = files
+        .iter()
+        .filter(|a| headroom::gains_with_ffmpeg(a))
+        .map(|a| a.path.as_path())
+        .collect();
+    if needing.is_empty() {
+        return files;
+    }
+    let Err(e) = baken_core::check_ffmpeg() else {
+        return files;
+    };
+
+    println!(
+        "\n{} {} files are ALAC or compressed WAV, whose gain needs ffmpeg; skipping them:",
+        style("⚠").yellow(),
+        needing.len()
+    );
+    println!("  {}", style(e).dim());
+    for path in needing.iter().take(10) {
+        println!("  {} {}", style("•").dim(), path.display());
+    }
+    if needing.len() > 10 {
+        println!("  {} and {} more", style("•").dim(), needing.len() - 10);
+    }
+    FAILED.fetch_add(needing.len(), Ordering::Relaxed);
+    files
+        .into_iter()
+        .filter(|a| !headroom::gains_with_ffmpeg(a))
         .collect()
 }
 

@@ -569,7 +569,10 @@ fn measure_ffmpeg(path: &Path) -> Result<Measurement> {
             "-",
         ])
         .output()
-        .context("Failed to execute ffmpeg. Is ffmpeg installed?")?;
+        .context(
+            "baken cannot decode this file itself, and ffmpeg, the optional fallback \
+             for such files, could not be run",
+        )?;
 
     let stderr = String::from_utf8_lossy(&output.stderr);
 
