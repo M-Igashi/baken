@@ -16,7 +16,7 @@ pub use analyzer::{
     MAX_PLAUSIBLE_LOUDNESS, MAX_PLAUSIBLE_TRUE_PEAK, SPLIT_TARGET_TRUE_PEAK_HIGH,
     SPLIT_TARGET_TRUE_PEAK_LOW,
 };
-pub use processor::{create_backup_dir, ensure_backup_dir, is_writable};
+pub use processor::{create_backup_dir, ensure_backup_dir, gains_with_ffmpeg, is_writable};
 pub use report::{generate_csv, AnalysisSummary};
 pub use scanner::{resolve_inputs, scan_audio_files, supported_extensions, BACKUP_MARKER};
 
