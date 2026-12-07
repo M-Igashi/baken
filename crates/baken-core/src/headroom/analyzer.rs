@@ -1021,19 +1021,32 @@ mod tests {
         }
     }
 
-    /// An MP4 may open with a `free` or `mdat` box; one symphonia cannot
-    /// read is still ffmpeg's to try.
+    /// An MP4 may open with a `free` or `mdat` box, and a container baken
+    /// does not read (Matroska, ASF, CAF, ...) may sit under an audio
+    /// extension; symphonia reads neither, and both are still ffmpeg's to
+    /// try.
     #[test]
-    fn an_mp4_that_opens_with_another_box_is_not_refused() {
-        let path = temp_path("free-first.m4a");
-        std::fs::write(
-            &path,
-            [&[0, 0, 0, 8][..], b"free", &[0, 0, 0, 8], b"mdat"].concat(),
-        )
-        .unwrap();
-        let refused = refusal(&path);
-        let _ = std::fs::remove_file(&path);
-        assert!(refused.is_none(), "{refused:?}");
+    fn known_containers_are_not_refused() {
+        let pad = |head: &[u8]| [head, &[0u8; 60][..]].concat();
+        for (name, head) in [
+            (
+                "free-first.m4a",
+                [&[0, 0, 0, 8][..], b"free", &[0, 0, 0, 8], b"mdat"].concat(),
+            ),
+            ("matroska.m4a", pad(&[0x1A, 0x45, 0xDF, 0xA3])),
+            (
+                "asf.mp3",
+                pad(&[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]),
+            ),
+            ("caf.m4a", pad(b"caff")),
+            ("rmid.wav", pad(b"RIFF\0\0\0\0RMID")),
+        ] {
+            let path = temp_path(name);
+            std::fs::write(&path, head).unwrap();
+            let refused = refusal(&path);
+            let _ = std::fs::remove_file(&path);
+            assert!(refused.is_none(), "{name}: {refused:?}");
+        }
     }
 
     #[test]
