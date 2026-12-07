@@ -2,8 +2,8 @@
 //! filter and FLAC encoder made of the same files up to 4.17.0: samples
 //! within 1 LSB, the same loudness and true peak, the MD5 in STREAMINFO
 //! that of the new audio, and the tags without their ReplayGain names.
-//! Needs ffmpeg on `PATH` to make the sources and the reference; returns
-//! early without it.
+//! baken itself runs without ffmpeg; the test needs it on `PATH` to make
+//! the sources and the reference, and returns early without it.
 
 use baken_core::headroom::{self, GainMode, TpTargetMode};
 use baken_core::CancelToken;
@@ -152,6 +152,12 @@ fn flac_gain_matches_what_ffmpeg_made() {
         references.push(reference);
     }
 
+    // From here on baken has no ffmpeg (the test's own calls do not go
+    // through it), so the gain cannot take the old route.
+    baken_core::set_tools(baken_core::Tools {
+        ffmpeg: dir.join("no-ffmpeg"),
+        ffprobe: dir.join("no-ffprobe"),
+    });
     let applied = headroom::apply(&analyses, &dir, None, &(), &CancelToken::new());
     assert!(applied.failures.is_empty(), "{:?}", applied.failures);
 
