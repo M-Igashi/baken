@@ -17,6 +17,7 @@ mod xml;
 pub use header::{header_frame, lead_samples, HeaderFrame};
 pub(crate) use header::{match_header_frame, WAVE_FORMAT_EXTENSIBLE};
 pub use location::{decode_location, encode_location, sanitize_filename, stick_path};
+pub(crate) use source::unrecognised;
 pub use source::{probe, SourceInfo};
 pub use transcode::{shift_for, shift_of, transcode};
 pub use xml::CDJSAFE_FOLDER_NAME;
