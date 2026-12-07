@@ -58,11 +58,47 @@ impl SourceInfo {
     }
 }
 
+/// The head of a file matches no audio format baken reads. On the owner's
+/// library every such file was damaged (zeros or noise where the audio
+/// should be, issue #417).
+#[derive(Debug, thiserror::Error)]
+#[error("not an audio format baken recognises")]
+pub(crate) struct Unrecognised;
+
+/// Whether `probe` failed because it did not recognise the format at all,
+/// rather than on a damaged file of a format it knows.
+pub(crate) fn unrecognised(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Unrecognised>())
+}
+
+/// Top-level MP4 boxes a file may open with; `moov` is searched for after
+/// them.
+const MP4_FIRST_BOXES: [&[u8]; 9] = [
+    b"ftyp", b"moov", b"free", b"skip", b"wide", b"mdat", b"styp", b"sidx", b"moof",
+];
+
+/// Containers baken does not read but ffmpeg may, told by their first
+/// bytes, so that such a file under an audio extension is not taken for
+/// damaged data (issue #417).
+const FOREIGN: [(&[u8], &str); 7] = [
+    (b"\x1A\x45\xDF\xA3", "Matroska or WebM"),
+    (b"\x30\x26\xB2\x75\x8E\x66\xCF\x11", "ASF (WMA)"),
+    (b"caff", "Core Audio Format"),
+    (b"wvpk", "WavPack"),
+    (b"MAC ", "Monkey's Audio"),
+    (b"TTA1", "TTA"),
+    (b".snd", "Sun AU"),
+];
+
 /// Describe the audio file at `path` from its headers.
 pub fn probe(path: &Path) -> Result<SourceInfo> {
     let mut file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let size = file.metadata()?.len();
     let head = read_at(&mut file, 0, 64)?;
+    if let Some((_, name)) = FOREIGN.iter().find(|(magic, _)| head.starts_with(magic)) {
+        return Err(anyhow!("a {name} file, which baken does not read"))
+            .with_context(|| format!("could not read {}", path.display()));
+    }
     let info = match head.get(..4) {
         Some(b"RIFF" | b"RF64" | b"BW64") if head.get(8..12) == Some(b"WAVE") => {
             wav(&mut file, size)
@@ -71,7 +107,11 @@ pub fn probe(path: &Path) -> Result<SourceInfo> {
             aiff(&mut file, size, &head[8..12] == b"AIFC")
         }
         Some(b"OggS") => ogg(&mut file, size),
-        _ if head.get(4..8) == Some(b"ftyp") || head.get(4..8) == Some(b"moov") => {
+        Some(b"RIFF" | b"FORM") => Err(anyhow!(
+            "a {} file of a kind baken does not read",
+            String::from_utf8_lossy(&head[..4])
+        )),
+        _ if head.get(4..8).is_some_and(|b| MP4_FIRST_BOXES.contains(&b)) => {
             mp4(&mut file, size, path)
         }
         _ => {
@@ -83,8 +123,7 @@ pub fn probe(path: &Path) -> Result<SourceInfo> {
                 [0xFF, b, ..] if b & 0xF6 == 0xF0 => adts(&mut file, start, size, path),
                 // MPEG audio, searched for past anything between the tag and
                 // the first frame (an ID3v1 block, padding), as ffprobe does.
-                _ => mpeg(&mut file, start, size)
-                    .map_err(|_| anyhow!("not an audio format baken recognises")),
+                _ => mpeg(&mut file, start, size).map_err(|_| Unrecognised.into()),
             }
         }
     };

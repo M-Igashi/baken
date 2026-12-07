@@ -452,7 +452,25 @@ pub fn measure(path: &Path) -> Result<Measurement> {
         // loudnorm pass and replaces an exact message with a vague one
         // (issue #135).
         Err(e) if e.downcast_ref::<Conclusive>().is_some() => Err(e),
-        Err(_) => measure_ffmpeg(path),
+        Err(_) => match refusal(path) {
+            Some(e) => Err(e),
+            None => measure_ffmpeg(path),
+        },
+    }
+}
+
+/// Files symphonia could not decode that ffmpeg cannot help with either,
+/// told apart by their own headers so that neither needs ffmpeg (issue
+/// #417): data in no audio format baken knows, which on the owner's
+/// library was always a damaged file, and an MPEG Layer I or II stream named
+/// `.mp3`, whose gain cannot be changed (issue #329).
+fn refusal(path: &Path) -> Option<anyhow::Error> {
+    match crate::cdjsafe::probe(path) {
+        Err(e) if crate::cdjsafe::unrecognised(&e) => Some(Conclusive::NotAudio.into()),
+        Ok(info) if scanner::is_mp3(path) && matches!(info.codec.as_str(), "mp1" | "mp2") => {
+            ensure_codec(false, path, &Some(info.codec)).err()
+        }
+        _ => None,
     }
 }
 
@@ -465,6 +483,8 @@ enum Conclusive {
     // this error's source and `{:#}` would print the same sentence twice.
     #[error("{0}")]
     Unreadable(std::io::Error),
+    #[error("not audio in any format baken recognises; the file may be damaged")]
+    NotAudio,
     #[error("Non-finite loudness measurement (input_i={input_i}, input_tp={input_tp}); file may be silent or corrupted")]
     NonFinite { input_i: f64, input_tp: f64 },
 }
@@ -971,6 +991,64 @@ mod tests {
     /// Issue #135: the loudnorm fallback cannot open a file symphonia could
     /// not open either, so the accurate error has to survive instead of
     /// being replaced by ffmpeg's "No loudnorm data found" message.
+    /// The library's 17 files that neither engine reads were zeros or noise
+    /// under an `.m4a` name (issue #417); they get a plain answer without a
+    /// loudnorm run.
+    #[test]
+    fn damaged_data_is_refused_without_ffmpeg() {
+        let mut noise = 0x2545_F491_4F6C_DD1Du64;
+        let garbage: Vec<u8> = (0..64 * 1024)
+            .map(|_| {
+                noise ^= noise << 13;
+                noise ^= noise >> 7;
+                noise ^= noise << 17;
+                // Never 0xFF, so no MPEG or ADTS sync turns up by chance.
+                (noise % 255) as u8
+            })
+            .collect();
+        for (name, bytes) in [("zeros.m4a", vec![0u8; 64 * 1024]), ("noise.mp3", garbage)] {
+            let path = temp_path(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let refused = refusal(&path).map(|e| e.to_string());
+            let measured = measure(&path).map_err(|e| e.to_string());
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(
+                refused.as_deref(),
+                Some("not audio in any format baken recognises; the file may be damaged"),
+                "{name}"
+            );
+            assert_eq!(measured.unwrap_err(), refused.unwrap(), "{name}");
+        }
+    }
+
+    /// An MP4 may open with a `free` or `mdat` box, and a container baken
+    /// does not read (Matroska, ASF, CAF, ...) may sit under an audio
+    /// extension; symphonia reads neither, and both are still ffmpeg's to
+    /// try.
+    #[test]
+    fn known_containers_are_not_refused() {
+        let pad = |head: &[u8]| [head, &[0u8; 60][..]].concat();
+        for (name, head) in [
+            (
+                "free-first.m4a",
+                [&[0, 0, 0, 8][..], b"free", &[0, 0, 0, 8], b"mdat"].concat(),
+            ),
+            ("matroska.m4a", pad(&[0x1A, 0x45, 0xDF, 0xA3])),
+            (
+                "asf.mp3",
+                pad(&[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]),
+            ),
+            ("caf.m4a", pad(b"caff")),
+            ("rmid.wav", pad(b"RIFF\0\0\0\0RMID")),
+        ] {
+            let path = temp_path(name);
+            std::fs::write(&path, head).unwrap();
+            let refused = refusal(&path);
+            let _ = std::fs::remove_file(&path);
+            assert!(refused.is_none(), "{name}: {refused:?}");
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn an_unreadable_file_keeps_its_own_error() {
