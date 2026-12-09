@@ -47,7 +47,8 @@ pub const MAX_PLAUSIBLE_LOUDNESS: f64 = 0.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum GainMethod {
     /// Lossless files at the exact gain: uncompressed WAV and AIFF scaled in
-    /// place, FLAC and ALAC through ffmpeg's volume filter
+    /// place, FLAC and Apple Lossless decoded and encoded again in-process;
+    /// ffmpeg's volume filter only for what [`super::gains_with_ffmpeg`] names
     FfmpegLossless,
     /// MP3 files with enough headroom for lossless gain (1.5dB steps)
     Mp3Lossless,
@@ -73,7 +74,7 @@ pub enum GainMode {
 /// What the file is, as far as the gain decision cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Codec {
-    /// FLAC, WAV, AIFF, ALAC: exact gain via ffmpeg.
+    /// FLAC, WAV, AIFF, ALAC: exact gain.
     Lossless,
     /// Native 1.5 dB steps via mp3rgain.
     Mp3,

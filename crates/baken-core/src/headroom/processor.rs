@@ -5,7 +5,17 @@ use std::path::{Component, Path, PathBuf};
 use super::analyzer::{AudioAnalysis, GainMethod};
 use super::replaygain;
 use super::tags::{self, Tags};
-use super::{flac, pcm};
+use super::{alac, flac, pcm};
+
+/// Whether the gain of `analysis` is written by ffmpeg: compressed WAV, and
+/// Apple Lossless in a file with more than one track or more than two
+/// channels, which baken does not rewrite itself.
+pub fn gains_with_ffmpeg(analysis: &AudioAnalysis) -> bool {
+    analysis.gain_method == GainMethod::FfmpegLossless
+        && !pcm::handles(&analysis.path)
+        && !flac::handles(&analysis.path)
+        && !alac::handles(&analysis.path)
+}
 
 /// Whether applying gain to this file could actually write it.
 ///
@@ -18,14 +28,6 @@ use super::{flac, pcm};
 /// ask for, and unlike `access(W_OK)` it is not fooled by the synthesised
 /// permissions on volumes mounted `noowners` (baken-mac#32). Nothing is
 /// truncated: the handle is opened for writing and dropped.
-/// Whether the gain of `analysis` is written by ffmpeg: ALAC and compressed
-/// WAV, the lossless formats baken does not rewrite itself yet.
-pub fn gains_with_ffmpeg(analysis: &AudioAnalysis) -> bool {
-    analysis.gain_method == GainMethod::FfmpegLossless
-        && !pcm::handles(&analysis.path)
-        && !flac::handles(&analysis.path)
-}
-
 pub fn is_writable(path: &Path) -> bool {
     OpenOptions::new().write(true).open(path).is_ok()
 }
@@ -267,7 +269,7 @@ fn apply_gain_ffmpeg(file_path: &Path, gain_db: f64) -> Result<()> {
 
     let output = cmd
         .output()
-        .context("Failed to run ffmpeg, which writes the gain of ALAC and compressed WAV")?;
+        .context("Failed to run ffmpeg, which writes the gain of this file")?;
 
     if !output.status.success() {
         let _ = fs::remove_file(&temp_path);
@@ -352,14 +354,17 @@ pub fn process_file(
     // The ReplayGain tags of a file whose level moved go with it (issue
     // #327); the lossless path drops them while it rewrites the file.
     match analysis.gain_method {
-        // Uncompressed WAV and AIFF are scaled where they lie (issue #411)
-        // and FLAC is decoded and encoded again in-process (issue #412);
-        // ALAC and compressed WAV still go through ffmpeg.
+        // Uncompressed WAV and AIFF are scaled where they lie (issue #411),
+        // FLAC and Apple Lossless are decoded and encoded again in-process
+        // (issues #412 and #413); what is left goes through ffmpeg.
         GainMethod::FfmpegLossless if pcm::handles(file_path) => {
             pcm::apply_gain(file_path, analysis.effective_gain)
         }
         GainMethod::FfmpegLossless if flac::handles(file_path) => {
             flac::apply_gain(file_path, analysis.effective_gain)
+        }
+        GainMethod::FfmpegLossless if alac::handles(file_path) => {
+            alac::apply_gain(file_path, analysis.effective_gain)
         }
         GainMethod::FfmpegLossless => apply_gain_ffmpeg(file_path, analysis.effective_gain),
         GainMethod::Mp3Lossless if steps != 0 => {

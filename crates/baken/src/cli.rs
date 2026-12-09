@@ -469,7 +469,8 @@ fn drop_unwritable(files: Vec<AudioAnalysis>) -> Vec<AudioAnalysis> {
         .collect()
 }
 
-/// ffmpeg is optional: only ALAC and compressed WAV still need it for their
+/// ffmpeg is optional: only compressed WAV and the odd Apple Lossless file
+/// (more than one track, more than two channels) still need it for their
 /// gain (issue #410). Without a working ffmpeg those files are named and left
 /// out before anything is backed up, and count as failed in the exit code.
 fn drop_without_ffmpeg(files: Vec<AudioAnalysis>) -> Vec<AudioAnalysis> {
@@ -486,7 +487,7 @@ fn drop_without_ffmpeg(files: Vec<AudioAnalysis>) -> Vec<AudioAnalysis> {
     };
 
     println!(
-        "\n{} {} files are ALAC or compressed WAV, whose gain needs ffmpeg; skipping them:",
+        "\n{} {} files (compressed WAV, or Apple Lossless with more than one track or two channels) need ffmpeg for their gain; skipping them:",
         style("⚠").yellow(),
         needing.len()
     );

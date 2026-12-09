@@ -36,7 +36,7 @@ The Mac purchase also includes **[Bake'n Rec](#baken-rec-for-iphone)**, an iPhon
 | **Arch Linux (AUR)** | `yay -S baken-bin` |
 | **Cargo** | `cargo install baken` |
 
-The command line uses ffmpeg for `baken cdjsafe` conversions and `expressport --cdjsafe`, and in `baken headroom` only for the gain of ALAC and compressed WAV and for files baken cannot decode itself (MP3, AAC, WAV, AIFF, and FLAC need no ffmpeg); `baken rbsort`, `cdjsafe --check`, and the rest of `expressport` never do. Homebrew, winget, and the AUR install it for you; with Cargo or a binary from the [Releases](https://github.com/M-Igashi/baken/releases) page, install ffmpeg yourself. The Linux binaries there need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9). The Mac app bundles its own.
+The command line uses ffmpeg for `baken cdjsafe` conversions and `expressport --cdjsafe`, and in `baken headroom` only for the gain of compressed WAV and for files baken cannot decode itself (MP3, AAC, WAV, AIFF, FLAC, and Apple Lossless need no ffmpeg); `baken rbsort`, `cdjsafe --check`, and the rest of `expressport` never do. Homebrew, winget, and the AUR install it for you; with Cargo or a binary from the [Releases](https://github.com/M-Igashi/baken/releases) page, install ffmpeg yourself. The Linux binaries there need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9). The Mac app bundles its own.
 
 > [!NOTE]
 > **Renamed from `headroom` at v3.0.0** ([#60](https://github.com/M-Igashi/baken/issues/60)). The old `headroom` packages no longer receive updates, so reinstall as `baken`. The loudness tool is now `baken headroom`.
