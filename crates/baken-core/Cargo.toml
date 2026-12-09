@@ -1,6 +1,6 @@
 [package]
 name = "baken-core"
-description = "Bake'n Deck core library: loudness gain analysis, rekordbox playlist Key+BPM sort, and CDJ-safe MP3 transcode (ffmpeg-backed)"
+description = "Bake'n Deck core library: loudness gain analysis, rekordbox playlist Key+BPM sort, and CDJ-safe MP3 transcode"
 keywords = ["audio", "loudness", "dj", "rekordbox", "cdj"]
 categories = ["multimedia::audio"]
 readme = "README.md"
@@ -26,6 +26,11 @@ mp3rgain = { version = "3.17.2", default-features = false, features = ["aac", "r
 symphonia.workspace = true
 quick-xml.workspace = true
 unicode-normalization = "0.1.25"
+libloading = "0.9"
+# The cover of a cdjsafe MP3: decoded and scaled by image, written by
+# jpeg-encoder (4:2:0), the pair baken-export makes its thumbnails with.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
+jpeg-encoder = "0.7"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "0.2"
