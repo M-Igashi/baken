@@ -1,5 +1,6 @@
 //! Loudness analysis and gain application (`baken headroom`).
 
+mod alac;
 mod analyzer;
 mod flac;
 mod pcm;

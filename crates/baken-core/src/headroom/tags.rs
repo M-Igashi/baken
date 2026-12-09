@@ -396,7 +396,7 @@ fn find_moov(file: &mut File) -> io::Result<Option<(u64, u64, bool)>> {
 
 /// Declared length of the box at `at`, 0 when the buffer stops short. Sizes
 /// inside `moov` are always 32-bit: no metadata box comes near 4 GB.
-fn box_size(buf: &[u8], at: usize) -> usize {
+pub(super) fn box_size(buf: &[u8], at: usize) -> usize {
     buf.get(at..at + 4)
         .and_then(|b| b.try_into().ok())
         .map(|b| u32::from_be_bytes(b) as usize)
@@ -423,7 +423,7 @@ fn find_child(buf: &[u8], parent: usize, want: &[u8; 4], skip: usize) -> Option<
 
 /// Offsets of `moov`, `udta`, `meta` and `ilst` inside a moov buffer. Each one
 /// encloses the next, so anything spliced into `ilst` grows all four.
-fn ilst_chain(moov: &[u8]) -> Option<[usize; 4]> {
+pub(super) fn ilst_chain(moov: &[u8]) -> Option<[usize; 4]> {
     let udta = find_child(moov, 0, b"udta", 0)?;
     let meta = find_child(moov, udta, b"meta", 0)?;
     let ilst = find_child(moov, meta, b"ilst", 4)?;
