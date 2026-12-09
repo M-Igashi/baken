@@ -7,19 +7,24 @@
 
 pub mod check;
 mod header;
+mod id3;
+mod lame;
 mod location;
 mod matrix;
+mod resample;
 mod source;
 mod spectrum;
+mod tags;
 mod transcode;
 mod xml;
 
 pub use header::{header_frame, lead_samples, HeaderFrame};
 pub(crate) use header::{match_header_frame, WAVE_FORMAT_EXTENSIBLE};
+pub use lame::{lame_version, set_libmp3lame};
 pub use location::{decode_location, encode_location, sanitize_filename, stick_path};
 pub(crate) use source::unrecognised;
 pub use source::{probe, SourceInfo};
-pub use transcode::{shift_for, shift_of, transcode};
+pub use transcode::{check_encoder, shift_for, shift_of, transcode};
 pub use xml::CDJSAFE_FOLDER_NAME;
 
 use anyhow::Context;

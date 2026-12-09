@@ -1,7 +1,8 @@
 //! A cdjsafe MP3 plays later than its source by exactly the shift `transcode`
 //! reports, as rekordbox and the players decode both (issue #374): a click
-//! lands that much later, and no sample is cut. Needs ffmpeg on `PATH`;
-//! returns early without it.
+//! lands that much later, and no sample is cut. The sources are made with
+//! ffmpeg on `PATH` (returns early without it); the transcode itself runs
+//! without ffmpeg whenever LAME's library is found (issue #415).
 
 use baken_core::cdjsafe;
 use baken_core::decode::decode_with;
@@ -9,12 +10,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Four seconds of silence with a click every half second, encoded with
-/// `codec_args`.
+/// `codec_args`. A lossless file at another rate than 44.1 kHz gets its
+/// clicks at that rate, so that none is smeared by ffmpeg's own resampling.
 fn encode(path: &Path, codec_args: &[&str]) -> bool {
+    let rate = match codec_args {
+        ["-c:a", "flac" | "pcm_s24le" | "alac", "-ar", rate, ..] => rate.parse().unwrap(),
+        _ => 44100,
+    };
     Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
-        .arg("aevalsrc=if(eq(mod(n\\,22050)\\,11025)\\,0.9\\,0):s=44100:d=4")
-        .args(["-ac", "2"])
+        .arg(format!(
+            "aevalsrc=if(eq(mod(n\\,{})\\,{})\\,0.9\\,0):s={rate}:d=4",
+            rate / 2,
+            rate / 4
+        ))
         .args(codec_args)
         .arg(path)
         .status()
@@ -52,8 +61,40 @@ fn a_transcode_keeps_the_source_timeline() {
     // on the ffmpeg writing it (9.1 copies the audio frame's header byte, 9.0
     // and older do not), so `None` reads it from the file.
     let lossless = Some(2257);
-    let sources: [(&str, &[&str], Option<u32>, f64); 5] = [
+    let stereo = ["-ac", "2"];
+    let sources: [(&str, &[&str], Option<u32>, f64); 10] = [
         ("lossless.flac", &["-c:a", "flac"], lossless, 2.0 / 44100.0),
+        // Other rates are resampled; the click stays where it is in time.
+        (
+            "48k.flac",
+            &["-c:a", "flac", "-ar", "48000"],
+            lossless,
+            1.0 / 44100.0,
+        ),
+        (
+            "96k.wav",
+            &["-c:a", "pcm_s24le", "-ar", "96000"],
+            lossless,
+            1.0 / 44100.0,
+        ),
+        (
+            "88k.m4a",
+            &["-c:a", "alac", "-ar", "88200"],
+            lossless,
+            1.0 / 44100.0,
+        ),
+        (
+            "22k.flac",
+            &["-c:a", "flac", "-ar", "22050"],
+            lossless,
+            1.0 / 44100.0,
+        ),
+        (
+            "mono.flac",
+            &["-c:a", "flac", "-ac", "1"],
+            lossless,
+            2.0 / 44100.0,
+        ),
         (
             "lame-vbr.mp3",
             &["-c:a", "libmp3lame", "-q:a", "2"],
@@ -80,9 +121,25 @@ fn a_transcode_keeps_the_source_timeline() {
             1.0 / 8000.0,
         ),
     ];
+    // With LAME's library here nothing may go through ffmpeg.
+    // `BAKEN_TEST_LIBMP3LAME` names another build of it to try.
+    if let Some(path) = std::env::var_os("BAKEN_TEST_LIBMP3LAME").filter(|p| !p.is_empty()) {
+        cdjsafe::set_libmp3lame(path);
+    }
+    match cdjsafe::lame_version() {
+        Ok(version) => {
+            eprintln!("transcoding with {version}");
+            baken_core::set_tools(baken_core::Tools {
+                ffmpeg: dir.join("no-ffmpeg"),
+                ffprobe: dir.join("no-ffprobe"),
+            });
+        }
+        Err(why) => eprintln!("{why}: transcoding with ffmpeg"),
+    }
     let mut checked = 0;
     for (name, args, expected, tolerance) in sources {
         let src = dir.join(name);
+        let args = &[args, &stereo[..usize::from(!args.contains(&"-ac")) * 2]].concat();
         if !encode(&src, args) {
             eprintln!("ffmpeg cannot write {name}, skipping it");
             continue;
@@ -100,6 +157,7 @@ fn a_transcode_keeps_the_source_timeline() {
         let header = cdjsafe::lead_samples(&mut std::fs::File::open(&out).unwrap());
         assert_eq!(header, Some(1152), "{name}");
         let (before, after) = (first_click(&src), first_click(&out));
+        eprintln!("{name}: click at {before:.6} s, {after:.6} s in the MP3, shift {shift:.6}");
         assert!(
             (before + shift - after).abs() <= tolerance,
             "{name}: click at {before:.5} s in the source, {after:.5} s in the MP3, shift {shift:.5}"

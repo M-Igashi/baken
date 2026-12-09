@@ -10,9 +10,9 @@ use crate::report::print_counts;
 
 pub fn run(args: &CdjsafeArgs) -> Result<()> {
     // `--check` reads the files' own headers and decodes in-process; only a
-    // conversion needs ffmpeg (issue #414).
+    // conversion needs an MP3 encoder (issues #414 and #415).
     if !args.check {
-        baken_core::check_ffmpeg()?;
+        cdjsafe::check_encoder()?;
     }
 
     let plan = cdjsafe::plan_playlists(&args.xml, &args.playlist)?;

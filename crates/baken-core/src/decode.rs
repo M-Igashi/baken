@@ -40,11 +40,25 @@ pub fn decode_with(
 /// [`decode_with`] for the crate's own callers, which work in `anyhow`, plus
 /// the packets that were skipped.
 pub(crate) fn decode(
+    file: File,
+    extension: Option<&str>,
+    sink: impl FnMut(&[f32], u32, usize),
+) -> anyhow::Result<(Codec, Option<DecodeErrors>)> {
+    decode_from(file, extension, true, sink)
+}
+
+/// [`decode`], with an MP3's played header frame in front as silence only
+/// when `header_frame` says so. The transcode leaves it out and counts it in
+/// the shift it reports instead, as ffmpeg's decode did (issue #415).
+pub(crate) fn decode_from(
     mut file: File,
     extension: Option<&str>,
+    header_frame: bool,
     mut sink: impl FnMut(&[f32], u32, usize),
 ) -> anyhow::Result<(Codec, Option<DecodeErrors>)> {
-    let header_lead = crate::cdjsafe::lead_samples(&mut file);
+    let header_lead = header_frame
+        .then(|| crate::cdjsafe::lead_samples(&mut file))
+        .flatten();
     file.seek(SeekFrom::Start(0))?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();

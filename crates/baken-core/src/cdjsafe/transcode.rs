@@ -1,7 +1,12 @@
 use anyhow::{anyhow, bail, Context, Result};
+use std::fs::File;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use super::lame::{self, Encoder};
+use super::resample::Resampler;
 use super::source::{probe, SourceInfo};
+use super::tags;
 
 /// The CDJ-safe output profile (locked in issue #40): 320 kbps CBR MP3 @ 44.1 kHz,
 /// ID3v2.3, soxr very-high resampling, channels preserved.
@@ -9,11 +14,11 @@ pub const SAFE_BITRATE_KBPS: u32 = 320;
 pub const SAFE_SAMPLE_RATE: u32 = 44100;
 
 /// Samples at 44.1 kHz that rekordbox and the players hear before the first
-/// sample ffmpeg encodes into an MP3 here: LAME's encoder delay (576), the
-/// decoder's (529), and the `Info` header frame ffmpeg writes first, which
-/// they decode as a frame of silence (1152). Measured on 2026-11-23 against
-/// rekordbox 7's own waveforms (issue #374). That frame only plays when its
-/// channel mode is the audio's, which ffmpeg 9.1 writes and 9.0 and older do
+/// sample encoded into an MP3 here: LAME's encoder delay (576), the
+/// decoder's (529), and the `Info` header frame in front, which they decode
+/// as a frame of silence (1152). Measured on 2026-11-23 against rekordbox 7's
+/// own waveforms (issue #374). That frame only plays when its channel mode is
+/// the audio's, which LAME and ffmpeg 9.1 write and ffmpeg 9.0 and older do
 /// not, so [`transcode`] makes it so (issue #400).
 const OUTPUT_LEAD: i64 = 576 + 529 + 1152;
 
@@ -22,12 +27,11 @@ const OUTPUT_LEAD: i64 = 576 + 529 + 1152;
 const MARK_KEY: &str = "BAKEN_CDJSAFE";
 
 /// Samples at 44.1 kHz by which the MP3 plays later than its source, as
-/// rekordbox and the players hear both. ffmpeg decodes the source with
-/// `skip_manual`, keeping the encoder delay and priming rekordbox keeps too
-/// (an MP3's LAME delay, AAC priming), so the source's own lead is only an
-/// MP3's header frame when rekordbox plays it, `header` samples at
-/// `sample_rate`. Negative when that frame is longer than the new lead
-/// (MPEG-2.5).
+/// rekordbox and the players hear both. The source is decoded with the
+/// encoder delay and priming rekordbox keeps too (an MP3's LAME delay, AAC
+/// priming), so the source's own lead is only an MP3's header frame when
+/// rekordbox plays it, `header` samples at `sample_rate`. Negative when that
+/// frame is longer than the new lead (MPEG-2.5).
 fn lag(sample_rate: u32, header: Option<u32>) -> i64 {
     let lead = f64::from(header.unwrap_or(0)) / f64::from(sample_rate.max(1));
     OUTPUT_LEAD - (lead * f64::from(SAFE_SAMPLE_RATE)).round() as i64
@@ -87,9 +91,27 @@ pub fn shift_of(path: &Path) -> Option<f64> {
     Some(f64::from(samples) / f64::from(SAFE_SAMPLE_RATE))
 }
 
-/// Re-encode `src` to the CDJ-safe profile at `dst`. Metadata is carried over
-/// by ffmpeg (`-map_metadata 0`) and written as ID3v2.3; front-cover artwork
-/// is kept, re-encoded to JPEG and capped at 500×500.
+/// Whether an MP3 can be written on this machine: LAME's library loads, or
+/// ffmpeg, the fallback, runs.
+pub fn check_encoder() -> crate::Result<()> {
+    let Err(why) = lame::lame_version() else {
+        return Ok(());
+    };
+    if crate::check_ffmpeg().is_ok() {
+        return Ok(());
+    }
+    Err(crate::Error::Other(anyhow!(
+        "No MP3 encoder: {why}. baken writes MP3 with LAME; install it \
+         (`brew install lame`, `apt install libmp3lame0`, `dnf install lame-libs`, \
+         `pacman -S lame`) and run again."
+    )))
+}
+
+/// Re-encode `src` to the CDJ-safe profile at `dst`: decoded in-process,
+/// resampled to 44.1 kHz when it is at another rate, and encoded by LAME
+/// (issue #415). ffmpeg, when it is installed, takes the sources this cannot
+/// decode whole (HE-AAC, more than two channels, a format symphonia does not
+/// read) and every source when LAME's library is not found.
 ///
 /// Returns the seconds by which the MP3 plays later than `src`, on the
 /// timeline rekordbox and the players use: they decode an MP3 without cutting
@@ -103,6 +125,193 @@ pub fn transcode(src: &Path, dst: &Path) -> Result<f64> {
     let info = probe(src)?;
     let lag = source_lag(src, &info);
     let (shift, silence) = (lag.max(0), (-lag).max(0));
+    match natively(src, dst, &info, shift, silence) {
+        Ok(()) => {}
+        Err(Native::Failed(e)) => {
+            let _ = std::fs::remove_file(dst);
+            return Err(e);
+        }
+        Err(Native::Unsupported(why)) => {
+            let _ = std::fs::remove_file(dst);
+            with_ffmpeg(src, dst, shift, silence, &why)?;
+        }
+    }
+    super::match_header_frame(dst)
+        .with_context(|| format!("writing the header frame of {}", dst.display()))?;
+    Ok(shift as f64 / f64::from(SAFE_SAMPLE_RATE))
+}
+
+/// Why [`natively`] made no MP3.
+enum Native {
+    /// Not something it does; ffmpeg may.
+    Unsupported(String),
+    Failed(anyhow::Error),
+}
+
+impl From<std::io::Error> for Native {
+    fn from(e: std::io::Error) -> Self {
+        Native::Failed(e.into())
+    }
+}
+
+/// The encoder and what stands before it, set up from the first decoded
+/// buffer, which is where the rate and channel count are known.
+struct Stage {
+    resampler: Option<Resampler>,
+    encoder: Encoder,
+    planes: Vec<Vec<f32>>,
+}
+
+impl Stage {
+    fn new(rate: u32, channels: usize) -> std::result::Result<Self, Native> {
+        if channels > 2 {
+            return Err(Native::Unsupported(format!("{channels} channels")));
+        }
+        let unsupported = |e: anyhow::Error| Native::Unsupported(e.to_string());
+        let resampler = match rate {
+            SAFE_SAMPLE_RATE => None,
+            _ => Some(Resampler::new(rate, SAFE_SAMPLE_RATE, channels).map_err(unsupported)?),
+        };
+        Ok(Self {
+            resampler,
+            encoder: Encoder::new(channels).map_err(unsupported)?,
+            planes: vec![Vec::new(); channels],
+        })
+    }
+
+    fn encode(&mut self, out: &mut impl Write) -> Result<()> {
+        for plane in &mut self.planes {
+            plane.iter_mut().for_each(|s| *s *= lame::FULL_SCALE);
+        }
+        let (left, right) = (&self.planes[0], &self.planes[self.planes.len() - 1]);
+        self.encoder.encode(left, right, out)
+    }
+
+    fn silence(&mut self, samples: usize, out: &mut impl Write) -> Result<()> {
+        for plane in &mut self.planes {
+            plane.clear();
+            plane.resize(samples, 0.0);
+        }
+        self.encode(out)
+    }
+
+    fn push(&mut self, interleaved: &[f32], out: &mut impl Write) -> Result<()> {
+        let channels = self.planes.len();
+        self.planes.iter_mut().for_each(Vec::clear);
+        match &mut self.resampler {
+            Some(r) => r.push(interleaved, &mut self.planes),
+            None => {
+                for (c, plane) in self.planes.iter_mut().enumerate() {
+                    plane.extend(interleaved.iter().skip(c).step_by(channels));
+                }
+            }
+        }
+        self.encode(out)
+    }
+
+    /// Write what is left and return LAME's `Info` frame.
+    fn finish(mut self, out: &mut impl Write) -> Result<Vec<u8>> {
+        self.planes.iter_mut().for_each(Vec::clear);
+        if let Some(r) = &mut self.resampler {
+            r.finish(&mut self.planes);
+            self.encode(out)?;
+        }
+        self.encoder.finish(out)
+    }
+}
+
+/// [`transcode`] without ffmpeg: `shift` goes into the note, `silence`
+/// samples before the audio.
+fn natively(
+    src: &Path,
+    dst: &Path,
+    info: &SourceInfo,
+    shift: i64,
+    silence: i64,
+) -> std::result::Result<(), Native> {
+    if let Err(why) = lame::lame_version() {
+        return Err(Native::Unsupported(why.to_string()));
+    }
+    // symphonia decodes only the AAC core of HE-AAC: half the band (#268).
+    if info
+        .profile
+        .as_deref()
+        .is_some_and(|p| p.starts_with("HE-AAC"))
+    {
+        return Err(Native::Unsupported("HE-AAC".into()));
+    }
+    let source = File::open(src)?;
+    let tag = tags::tag(src, &info.container, (MARK_KEY, &shift.to_string())).bytes();
+    let created = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dst)?;
+    let mut out = BufWriter::new(created);
+    out.write_all(&tag)?;
+
+    let mut stage: Option<Stage> = None;
+    let mut stopped: Option<Native> = None;
+    let extension = src.extension().and_then(|e| e.to_str());
+    let decoded = crate::decode::decode_from(source, extension, false, |buf, rate, channels| {
+        if stopped.is_some() {
+            return;
+        }
+        let step = (|| {
+            if stage.is_none() {
+                let mut new = Stage::new(rate, channels)?;
+                new.silence(silence as usize, &mut out)
+                    .map_err(Native::Failed)?;
+                stage = Some(new);
+            }
+            let stage = stage.as_mut().expect("set above");
+            stage.push(buf, &mut out).map_err(Native::Failed)
+        })();
+        stopped = step.err();
+    });
+    if let Some(why) = stopped {
+        return Err(why);
+    }
+    let errors = match decoded {
+        Ok((_, errors)) => errors.map_or(0, |e| e.count as usize),
+        Err(e) => return Err(Native::Unsupported(format!("{e:#}"))),
+    };
+    if errors > MAX_DECODE_ERRORS {
+        return Err(Native::Failed(anyhow!(
+            "{errors} packets of {} do not decode: the audio is damaged or encrypted, \
+             so an MP3 made from it would not be the track",
+            src.display()
+        )));
+    }
+    let Some(stage) = stage else {
+        return Err(Native::Unsupported("no audio decoded".into()));
+    };
+    let frame = stage.finish(&mut out).map_err(Native::Failed)?;
+    let mut file = out
+        .into_inner()
+        .map_err(|e| Native::Failed(e.into_error().into()))?;
+    // LAME's stream opens with an empty frame the size of the `Info` frame;
+    // the audio's first frame follows it.
+    let mut next = [0u8; 2];
+    file.seek(SeekFrom::Start((tag.len() + frame.len()) as u64))?;
+    file.read_exact(&mut next)?;
+    if next[0] != 0xFF || next[1] & 0xE0 != 0xE0 {
+        return Err(Native::Failed(anyhow!(
+            "LAME's Info frame does not fit the place left for it"
+        )));
+    }
+    file.seek(SeekFrom::Start(tag.len() as u64))?;
+    file.write_all(&frame)?;
+    Ok(())
+}
+
+/// [`transcode`] through ffmpeg, for a source the native path left for
+/// `why`: `-flags2 +skip_manual` keeps the delay and priming the native
+/// decode keeps. Metadata is carried over (`-map_metadata 0`) and written as
+/// ID3v2.3; front-cover artwork is kept, re-encoded to JPEG and capped at
+/// 500×500.
+fn with_ffmpeg(src: &Path, dst: &Path, shift: i64, silence: i64, why: &str) -> Result<()> {
     // Preferred: soxr very-high resampling. Not every ffmpeg build has
     // libsoxr, so fall back to the default swresample on failure.
     let resamplers = [":resampler=soxr:precision=28", ""];
@@ -126,17 +335,18 @@ pub fn transcode(src: &Path, dst: &Path) -> Result<f64> {
             .arg(format!("{MARK_KEY}={shift}"))
             .arg(dst);
 
-        let output = cmd
-            .output()
-            .context("Failed to execute ffmpeg. Is ffmpeg installed?")?;
+        let output = cmd.output().map_err(|_| {
+            anyhow!(
+                "{} is not converted without ffmpeg ({why}), and ffmpeg was not found",
+                src.display()
+            )
+        })?;
 
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success() {
             let errors = decode_errors(&stderr);
             if errors <= MAX_DECODE_ERRORS {
-                super::match_header_frame(dst)
-                    .with_context(|| format!("writing the header frame of {}", dst.display()))?;
-                return Ok(shift as f64 / f64::from(SAFE_SAMPLE_RATE));
+                return Ok(());
             }
             let _ = std::fs::remove_file(dst);
             bail!(
@@ -151,16 +361,16 @@ pub fn transcode(src: &Path, dst: &Path) -> Result<f64> {
     }
 
     Err(anyhow!(
-        "ffmpeg transcode failed for {}:\n{}",
+        "ffmpeg transcode failed for {} ({why}):\n{}",
         src.display(),
         last_err
     ))
 }
 
 /// A few bad frames in an old rip are tolerated (the MP3 still plays and
-/// lines up); hundreds mean ffmpeg decoded noise from a damaged or encrypted
-/// stream while still exiting 0, which is what an AAC with corrupt audio data
-/// did in the rbxport comparison (1,667 errors, 334 s of noise from 373 s).
+/// lines up); hundreds mean noise decoded from a damaged or encrypted stream,
+/// which is what an AAC with corrupt audio data gave through ffmpeg in the
+/// rbxport comparison (1,667 errors, 334 s of noise from 373 s).
 const MAX_DECODE_ERRORS: usize = 10;
 
 /// Lines in ffmpeg's log that report a packet it could not decode.
@@ -202,6 +412,180 @@ mod tests {
             audio_filter("", 918),
             "aresample=44100,asetpts=N/SR/TB,adelay=delays=918S:all=1"
         );
+    }
+
+    /// The frames of the ID3v2.3 tag of `path`, sorted; a cover as its
+    /// pixel size, since the two JPEG encoders differ.
+    fn frames(path: &Path) -> Vec<(String, Vec<u8>)> {
+        let data = std::fs::read(path).unwrap();
+        assert_eq!(&data[..5], b"ID3\x03\x00");
+        let size = data[6..10]
+            .iter()
+            .fold(0, |n, &b| (n << 7) | usize::from(b));
+        let (mut at, mut frames) = (10, Vec::new());
+        while at + 10 <= 10 + size && data[at] != 0 {
+            let id = String::from_utf8_lossy(&data[at..at + 4]).into_owned();
+            let len = u32::from_be_bytes(data[at + 4..at + 8].try_into().unwrap()) as usize;
+            let body = &data[at + 10..at + 10 + len];
+            at += 10 + len;
+            match id.as_str() {
+                "TSSE" => {}
+                "APIC" => {
+                    let jpeg = body.windows(2).position(|w| w == [0xFF, 0xD8]).unwrap();
+                    let image = image::load_from_memory(&body[jpeg..]).unwrap();
+                    frames.push((id, format!("{}x{}", image.width(), image.height()).into()));
+                }
+                _ => frames.push((id, body.to_vec())),
+            }
+        }
+        frames.sort();
+        frames
+    }
+
+    /// Issue #416: the tag and cover are what ffmpeg wrote for the same
+    /// source, for one file of every format with every kind of tag. Needs
+    /// ffmpeg to make the sources and to compare with, and LAME.
+    #[test]
+    fn tags_and_cover_are_what_ffmpeg_wrote() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("baken-cdjsafe-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ffmpeg = |args: &[&str]| {
+            Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y"])
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if lame::lame_version().is_err()
+            || !ffmpeg(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=s=1000x800:d=1",
+                "-frames:v",
+                "1",
+                "big.jpg",
+            ])
+            || !ffmpeg(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=s=400x300:d=1",
+                "-frames:v",
+                "1",
+                "small.png",
+            ])
+        {
+            eprintln!("ffmpeg or LAME not available, skipping");
+            return;
+        }
+        let tags = [
+            "title=Tïtle ö",
+            "artist=The Artist",
+            "album=An Album",
+            "album_artist=Album Artist",
+            "genre=Techno",
+            "track=3/12",
+            "disc=1/2",
+            "date=2024-05-17",
+            "composer=Composer",
+            "copyright=(c) Label",
+            "publisher=The Label",
+            "encoded_by=Somebody",
+            "comment=A comment",
+            "language=eng",
+            "grouping=High",
+            "lyrics=La la",
+            "compilation=1",
+            "TBPM=140",
+            "BPM=140",
+            "TKEY=8A",
+            "INITIALKEY=8A",
+            "ISRC=DEABC2400001",
+            "label=Other Label",
+            "MYTAG=custom value",
+            "performer=Performer",
+            "REPLAYGAIN_TRACK_GAIN=-6.5 dB",
+        ];
+        let sources: [(&str, Option<&str>, &[&str]); 8] = [
+            ("a.flac", Some("big.jpg"), &["-c:a", "flac"]),
+            ("b.m4a", Some("big.jpg"), &["-c:a", "alac"]),
+            ("c.m4a", Some("small.png"), &["-c:a", "aac"]),
+            (
+                "d.mp3",
+                Some("big.jpg"),
+                &["-c:a", "libmp3lame", "-id3v2_version", "3"],
+            ),
+            (
+                "e.mp3",
+                None,
+                &["-c:a", "libmp3lame", "-id3v2_version", "4"],
+            ),
+            ("f.aiff", None, &["-c:a", "pcm_s16be", "-write_id3v2", "1"]),
+            ("g.wav", None, &["-c:a", "pcm_s16le"]),
+            (
+                "h.flac",
+                None,
+                &[
+                    "-c:a",
+                    "flac",
+                    "-metadata",
+                    "date=1999",
+                    "-metadata",
+                    "lyrics=",
+                ],
+            ),
+        ];
+        let mut checked = 0;
+        for (name, picture, codec) in sources {
+            let mut args = vec!["-f", "lavfi", "-i", "sine=f=440:r=44100:d=1", "-ac", "2"];
+            if let Some(picture) = picture {
+                args.extend(["-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "copy"]);
+                args.extend(["-disposition:v", "attached_pic"]);
+            }
+            for tag in &tags {
+                args.extend(["-metadata", tag]);
+            }
+            args.extend(codec);
+            args.push(name);
+            if !ffmpeg(&args) {
+                eprintln!("ffmpeg cannot write {name}, skipping it");
+                continue;
+            }
+            let src = dir.join(name);
+            let info = probe(&src).unwrap();
+            let (theirs, ours) = (dir.join("theirs.mp3"), dir.join("ours.mp3"));
+            with_ffmpeg(&src, &theirs, 2257, 0, "test").unwrap();
+            assert!(natively(&src, &ours, &info, 2257, 0).is_ok(), "{name}");
+            let show = |f: &[(String, Vec<u8>)]| -> Vec<String> {
+                f.iter()
+                    .map(|(id, body)| format!("{id} {}", body.escape_ascii()))
+                    .collect()
+            };
+            let (theirs, ours) = (frames(&theirs), frames(&ours));
+            let (a, b) = (show(&ours), show(&theirs));
+            let only = |x: &[String], y: &[String]| -> Vec<String> {
+                x.iter().filter(|l| !y.contains(l)).cloned().collect()
+            };
+            assert_eq!(
+                only(&a, &b),
+                only(&b, &a),
+                "{name}: only ours, only ffmpeg's"
+            );
+            assert_eq!(a.len(), b.len(), "{name}");
+            assert_eq!(
+                theirs.iter().any(|(id, _)| id == "APIC"),
+                picture.is_some(),
+                "{name}"
+            );
+            assert_eq!(shift_of(&dir.join("ours.mp3")), Some(2257.0 / 44100.0));
+            checked += 1;
+        }
+        assert!(checked > 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

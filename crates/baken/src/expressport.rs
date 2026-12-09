@@ -11,7 +11,7 @@ use crate::report::print_counts;
 
 pub fn run(args: &ExpressportArgs) -> Result<()> {
     if args.cdjsafe {
-        baken_core::check_ffmpeg()?;
+        baken_core::cdjsafe::check_encoder()?;
     }
     let opts = Options {
         xml: args.xml.clone(),
