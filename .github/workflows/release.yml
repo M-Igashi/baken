@@ -425,9 +425,9 @@ jobs:
             |----------|---------|
             | **macOS (Homebrew)** | `brew install M-Igashi/tap/baken` |
             | **Windows (winget)** | `winget install M-Igashi.baken` |
-            | **Cargo** | `cargo install baken` (ffmpeg must be installed separately) |
+            | **Cargo** | `cargo install baken` (install LAME's library for `cdjsafe`; ffmpeg is optional) |
 
-            Package managers (Homebrew, winget) install ffmpeg automatically. mp3rgain is built-in — no separate installation needed.
+            Homebrew installs LAME and ffmpeg, winget installs ffmpeg. mp3rgain is built in, with no separate installation.
 
             ## Checksums
             See `baken-${{ steps.version.outputs.VERSION }}-checksums.txt` for SHA256 checksums of all binaries.
@@ -506,6 +506,7 @@ jobs:
             license "MIT"
 
             depends_on "ffmpeg"
+            depends_on "lame"
 
             def install
               bin.install "baken"
