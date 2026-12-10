@@ -1,11 +1,34 @@
 /// Parse a rekordbox `Tonality` into a key index 0..=23, in Alphanumeric
 /// order: 1A=0, 1B=1, 2A=2, 2B=3, ..., 12A=22, 12B=23.
 ///
-/// Accepts both of rekordbox's key display formats: Alphanumeric ("8A") and
-/// Classic ("Am", "C", "F#m", "Dbm"). Returns `None` for anything else.
+/// Accepts both of rekordbox's key display formats, Alphanumeric ("8A") and
+/// Classic ("Am", "C", "F#m", "Dbm"), and Open Key ("1m", "1d"), which a
+/// library tagged by other software can hold. Returns `None` for anything
+/// else.
 pub fn parse_key(s: &str) -> Option<u8> {
     let s = s.trim();
-    parse_camelot(s).or_else(|| parse_classic(s))
+    parse_camelot(s)
+        .or_else(|| parse_open_key(s))
+        .or_else(|| parse_classic(s))
+}
+
+/// Open Key: 1 to 12 with `m` for minor and `d` for major. Its wheel runs
+/// seven steps behind the Alphanumeric one: `1m` is `8A`, `1d` is `8B`.
+fn parse_open_key(s: &str) -> Option<u8> {
+    if !s.is_ascii() || s.len() < 2 || s.len() > 3 {
+        return None;
+    }
+    let (num_part, letter_part) = s.split_at(s.len() - 1);
+    let num: u8 = num_part.parse().ok()?;
+    if !(1..=12).contains(&num) {
+        return None;
+    }
+    let letter = match letter_part {
+        "m" | "M" => 0u8,
+        "d" | "D" => 1u8,
+        _ => return None,
+    };
+    Some((num + 6) % 12 * 2 + letter)
 }
 
 /// Parse an Alphanumeric key string (e.g., "1A", "12B") into a sort index 0..=23.
@@ -70,6 +93,26 @@ mod tests {
         "1A", "1B", "2A", "2B", "3A", "3B", "4A", "4B", "5A", "5B", "6A", "6B", "7A", "7B", "8A",
         "8B", "9A", "9B", "10A", "10B", "11A", "11B", "12A", "12B",
     ];
+
+    #[test]
+    fn open_key_maps_onto_the_same_wheel() {
+        const OPEN: [&str; 24] = [
+            "6m", "6d", "7m", "7d", "8m", "8d", "9m", "9d", "10m", "10d", "11m", "11d", "12m",
+            "12d", "1m", "1d", "2m", "2d", "3m", "3d", "4m", "4d", "5m", "5d",
+        ];
+        for (open, alphanumeric) in OPEN.iter().zip(ORDER) {
+            assert_eq!(parse_key(open), parse_key(alphanumeric), "{open}");
+        }
+        // 1m is A minor, 1d is C major, 6m is A flat minor
+        assert_eq!(parse_key("1m"), parse_key("Am"));
+        assert_eq!(parse_key("1d"), parse_key("C"));
+        assert_eq!(parse_key("6m"), parse_key("Abm"));
+        assert_eq!(parse_key(" 12D "), parse_key("7B"));
+        assert_eq!(parse_key("0m"), None);
+        assert_eq!(parse_key("13d"), None);
+        // Classic names start with a letter, so D minor is not Open Key
+        assert_eq!(parse_key("Dm"), parse_key("7A"));
+    }
 
     #[test]
     fn parses_valid_camelot() {
