@@ -92,6 +92,18 @@ pub enum SkipReason {
     /// The track's text needs `bytes` in `export.pdb`, where one row can
     /// take `max` at most (issue #293).
     RowTooLarge { bytes: usize, max: usize },
+    /// The file is `bytes` long and the stick is FAT, which holds no file
+    /// of 4 GiB or more (issue #432).
+    TooLargeForFat { bytes: u64 },
+}
+
+/// One byte more than the largest file FAT32 can hold.
+const FAT_FILE_LIMIT: u64 = 1 << 32;
+
+/// Whether a file of `bytes` cannot be written to a stick with this
+/// filesystem. An unknown filesystem rules nothing out.
+fn too_large_for(filesystem: Option<&volume::FileSystem>, bytes: u64) -> bool {
+    filesystem == Some(&volume::FileSystem::Fat) && bytes >= FAT_FILE_LIMIT
 }
 
 impl std::fmt::Display for SkipReason {
@@ -101,6 +113,7 @@ impl std::fmt::Display for SkipReason {
             Self::SourceMissing(path) => write!(f, "source file missing: {}", path.display()),
             Self::NoAnalysis => f.write_str("no rekordbox analysis found (analyse it in rekordbox first, or pass --generate-analysis)"),
             Self::AnalysisMismatch => f.write_str("the rekordbox analysis found for this file name does not match the XML's beat grid (export the XML again after changing the grid, or pass --generate-analysis)"),
+            Self::TooLargeForFat { bytes } => write!(f, "the file is {:.1} GiB and a FAT32 stick holds no file of 4 GiB or more; format the stick as exFAT or HFS+ if every player you use reads that, or export a shorter or smaller file", *bytes as f64 / (1u64 << 30) as f64),
             Self::RowTooLarge { bytes, max } => write!(f, "its title, comment and other text take {bytes} bytes in export.pdb, and a database page holds at most {max}; shorten the comment in rekordbox and export the XML again"),
         }
     }
@@ -492,6 +505,15 @@ pub fn plan(opts: &Options) -> Result<Plan> {
                     }
                 }
             };
+            // `--cdjsafe` writes a 320 kbps MP3, which stays far below the limit
+            if !opts.cdjsafe && too_large_for(filesystem.as_ref(), meta.len()) {
+                skipped.push(Skipped {
+                    name: track.name.clone(),
+                    reason: SkipReason::TooLargeForFat { bytes: meta.len() },
+                    source_missing: false,
+                });
+                continue;
+            }
             let entry = index.find(track);
             if entry.is_none() && !opts.generate_analysis {
                 let reason = if index.has_name(track) {
@@ -2199,6 +2221,16 @@ fn remove_sidecar(path: &Path) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_fat_rules_out_a_file_of_4_gib() {
+        use volume::FileSystem;
+        assert!(!too_large_for(Some(&FileSystem::Fat), FAT_FILE_LIMIT - 1));
+        assert!(too_large_for(Some(&FileSystem::Fat), FAT_FILE_LIMIT));
+        assert!(!too_large_for(Some(&FileSystem::ExFat), FAT_FILE_LIMIT));
+        assert!(!too_large_for(Some(&FileSystem::HfsPlus), u64::MAX));
+        assert!(!too_large_for(None, u64::MAX));
+    }
 
     #[test]
     fn a_mount_root_is_known_by_its_device_alone() {
