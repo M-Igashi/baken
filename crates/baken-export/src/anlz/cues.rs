@@ -130,14 +130,22 @@ const GREEN: u8 = 0x16;
 type HotCueColour = (u8, (u8, u8, u8), [u8; 3]);
 /// rekordbox's hot cue without a colour: code 0, green bytes.
 const NO_COLOUR: [u8; 4] = [0, 0x1a, 0xff, 0x00];
+/// rekordbox's hot cue loop without a colour: code 0, orange bytes. The XML
+/// gives it [`LOOP_DEFAULT`], which is none of the menu's colours (rekordbox
+/// 7.3's export, issue #438).
+const NO_LOOP_COLOUR: [u8; 4] = [0, 0xff, 0x8c, 0x00];
+const LOOP_DEFAULT: (u8, u8, u8) = (255, 140, 0);
 
 /// Hot cue colour bytes `(code, r, g, b)` as rekordbox 7 writes them. The
 /// XML colour names one of [`HOT_CUE_COLOURS`]; any other (an XML from
 /// another tool) takes the nearest. Green goes out as [`NO_COLOUR`]: the XML
 /// gives both green and no colour as 40/226/20, rekordbox wrote both forms
 /// for a green hot cue, and both show green. A hot cue without a colour in
-/// the XML gets the same.
+/// the XML gets the same. A loop without a colour is [`NO_LOOP_COLOUR`].
 fn hot_colour(c: &Cue) -> [u8; 4] {
+    if c.is_loop() && c.rgb.is_none_or(|rgb| rgb == LOOP_DEFAULT) {
+        return NO_LOOP_COLOUR;
+    }
     let Some((r, g, b)) = c.rgb else {
         return NO_COLOUR;
     };
@@ -422,6 +430,55 @@ mod tests {
         );
         assert_eq!(hot_colour(&hot(Some((0, 255, 0)))), NO_COLOUR);
         assert_eq!(hot_colour(&hot(None)), NO_COLOUR);
+        // a loop without a colour is orange, a coloured one follows the table (#438)
+        let hot_loop = |rgb| Cue {
+            kind: 4,
+            end: Some(8.0),
+            ..hot(rgb)
+        };
+        assert_eq!(hot_colour(&hot_loop(Some(LOOP_DEFAULT))), NO_LOOP_COLOUR);
+        assert_eq!(hot_colour(&hot_loop(None)), NO_LOOP_COLOUR);
+        assert_eq!(
+            hot_colour(&hot_loop(Some((80, 180, 255)))),
+            [0x05, 0x00, 0x70, 0xff]
+        );
+        assert_eq!(
+            hot_colour(&hot(Some(LOOP_DEFAULT))),
+            [0x26, 0xff, 0x5e, 0x00]
+        );
+    }
+
+    /// rekordbox 7.3's export of a FLAC with two hot cue loops, A without a
+    /// colour and B light blue (local fixture, #438): the hot `PCO2` we build
+    /// equals rekordbox's up to the colour bytes of each entry; the 40 bytes
+    /// after them are FLAC seek data (#210).
+    #[test]
+    fn hot_loop_colours_match_rekordbox_export() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.claude/fixtures/rekordbox73-session-20261209");
+        let Ok(tracks) = std::fs::read_to_string(dir.join("tracks.xml")) else {
+            return;
+        };
+        let xml = format!(
+            "<DJ_PLAYLISTS><COLLECTION>{tracks}</COLLECTION><PLAYLISTS>\
+             <NODE Type=\"0\" Name=\"ROOT\"></NODE></PLAYLISTS></DJ_PLAYLISTS>"
+        );
+        let lib = crate::collection::Library::parse(xml.as_bytes()).unwrap();
+        let t = lib.track(66173373).unwrap();
+        let file = dir.join("stick/PIONEER-hidden/USBANLZ/P06E/0001F5F6/ANLZ0000.EXT");
+        let theirs = AnlzFile::parse(&std::fs::read(file).unwrap()).unwrap();
+        let hot = |s: &&Section| &s.tag == b"PCO2" && s.bytes[0x0c..0x10] == HOT.to_be_bytes();
+        let theirs = theirs.sections.iter().find(hot).unwrap();
+        let ours = sections(Kind::Ext, &t.cues, t.grid_bpm());
+        let ours = ours.iter().find(hot).unwrap();
+        assert_eq!(ours.bytes.len(), theirs.bytes.len());
+        for entry in [0x14, 0x14 + 0x58] {
+            assert_eq!(
+                ours.bytes[entry..entry + 0x30],
+                theirs.bytes[entry..entry + 0x30]
+            );
+        }
+        assert_eq!(theirs.bytes[0x14 + 0x58 + 0x2c..][..4], NO_LOOP_COLOUR);
     }
 
     /// rekordbox's own export of a hot cue in each colour (`Tape 3` and
