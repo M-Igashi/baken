@@ -2,6 +2,7 @@
 
 use super::cues::{self, Kind};
 use super::pssi;
+use super::pvdi;
 use super::section::AnlzFile;
 use crate::collection::Cue;
 use anyhow::{Context, Result};
@@ -26,7 +27,7 @@ impl FileKind {
     }
 }
 
-/// Path, cues and `PSSI` mask as rekordbox applies them at export time.
+/// Path, cues, and the `PSSI` and `PVDI` masks as rekordbox applies them at export time.
 pub fn prepare(file: &mut AnlzFile, kind: FileKind, usb_path: &str, cues_xml: &[Cue], bpm: f64) {
     file.set_path(usb_path);
     match kind {
@@ -39,7 +40,11 @@ pub fn prepare(file: &mut AnlzFile, kind: FileKind, usb_path: &str, cues_xml: &[
                 }
             }
         }
-        FileKind::TwoEx => {}
+        FileKind::TwoEx => {
+            if let Some(s) = file.find_mut(b"PVDI") {
+                pvdi::mask(&mut s.bytes);
+            }
+        }
     }
 }
 

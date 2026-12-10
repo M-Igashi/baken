@@ -6,5 +6,6 @@ pub mod generate;
 pub mod hash;
 pub mod locate;
 pub mod pssi;
+pub mod pvdi;
 pub mod rewrite;
 pub mod section;
