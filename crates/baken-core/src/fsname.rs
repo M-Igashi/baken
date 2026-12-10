@@ -98,13 +98,13 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     sync(&file)
 }
 
-/// `sync_all`, which is `F_FULLFSYNC` on macOS. A filesystem that does not
-/// support that (ENOTSUP, seen on a FAT32 stick by another exporter) gets a
-/// plain `fsync`, which still hands the data to the device.
+/// `sync_all`, which is `F_FULLFSYNC` on macOS. A filesystem without that
+/// call ([`lacks_full_sync`]) gets a plain `fsync`, which still hands the
+/// data to the device and whose own error still fails the write.
 fn sync(file: &std::fs::File) -> io::Result<()> {
     match file.sync_all() {
         #[cfg(target_vendor = "apple")]
-        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => {
+        Err(e) if e.raw_os_error().is_some_and(lacks_full_sync) => {
             use std::os::fd::AsRawFd;
             // SAFETY: the descriptor belongs to `file`, which outlives the call.
             match unsafe { libc::fsync(file.as_raw_fd()) } {
@@ -116,12 +116,29 @@ fn sync(file: &std::fs::File) -> io::Result<()> {
     }
 }
 
+/// The answers of `F_FULLFSYNC` that mean the filesystem has no such call
+/// rather than that the data did not arrive: ENOTSUP (seen on a FAT32 stick
+/// by another exporter) and ENOTTY (exFAT on macOS 13.0, issue #431).
+#[cfg(target_vendor = "apple")]
+fn lacks_full_sync(errno: i32) -> bool {
+    errno == libc::ENOTSUP || errno == libc::ENOTTY
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const NFC: &str = "R\u{f8}dh\u{e5}d \u{e4}.flac";
     const NFD: &str = "R\u{f8}dha\u{30a}d a\u{308}.flac";
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn only_a_missing_full_sync_falls_back_to_fsync() {
+        assert!(lacks_full_sync(libc::ENOTSUP));
+        assert!(lacks_full_sync(libc::ENOTTY));
+        assert!(!lacks_full_sync(libc::EIO));
+        assert!(!lacks_full_sync(libc::ENOSPC));
+    }
 
     #[test]
     fn forms() {
