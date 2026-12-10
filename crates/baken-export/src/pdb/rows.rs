@@ -249,6 +249,8 @@ pub const TRACK_BITMASK: u32 = 0xC0700;
 pub const ANALYSED_BITS: u16 = 41;
 
 pub const FILE_TYPE_MP3: u16 = 1;
+/// An AAC file named `.mp4`; rekordbox 7.3 writes it in both libraries.
+pub const FILE_TYPE_MP4: u16 = 3;
 pub const FILE_TYPE_M4A: u16 = 4;
 pub const FILE_TYPE_FLAC: u16 = 5;
 pub const FILE_TYPE_ALAC: u16 = 6;
