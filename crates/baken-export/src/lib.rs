@@ -1077,8 +1077,19 @@ fn device_identity(dir: &Path) -> Option<(u64, u64)> {
 
 /// A drive letter only tells whether it is still there.
 #[cfg(not(unix))]
-fn device_identity(dir: &Path) -> Option<()> {
-    dir.is_dir().then_some(())
+fn device_identity(dir: &Path) -> Option<(u64, u64)> {
+    dir.is_dir().then_some((0, 0))
+}
+
+/// Whether the device directory is still the one the run started on. A
+/// FAT root has no inode on disk and macOS 15.1 hands out a new number
+/// after every write, so a mount root is known by its device alone; a
+/// folder below one also needs its inode.
+fn same_device(root: bool, before: Option<(u64, u64)>, now: Option<(u64, u64)>) -> bool {
+    match (before, now) {
+        (Some(b), Some(n)) => b.0 == n.0 && (root || b.1 == n.1),
+        (b, n) => b == n,
+    }
 }
 
 /// An error from the stick rather than from a source file, so that
@@ -1160,18 +1171,27 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
         });
     }
     let identity = device_identity(&plan.device);
+    let root = is_volume_root(&plan.device);
     let still_mounted = || {
-        if device_identity(&plan.device) == identity {
-            Ok(())
-        } else {
-            Err(Error::DeviceWrite {
-                path: plan.device.clone(),
-                err: std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "the stick is no longer mounted there",
-                ),
-            })
+        let now = device_identity(&plan.device);
+        if same_device(root, identity, now) {
+            return Ok(());
         }
+        let name = |id: Option<(u64, u64)>| match id {
+            Some((dev, ino)) => format!("device {dev} inode {ino}"),
+            None => "nothing".to_string(),
+        };
+        Err(Error::DeviceWrite {
+            path: plan.device.clone(),
+            err: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "the stick is no longer mounted there ({} at the start, {} now)",
+                    name(identity),
+                    name(now)
+                ),
+            ),
+        })
     };
 
     // Set when the stick fails as a whole: the run stops at that track,
@@ -2179,6 +2199,19 @@ fn remove_sidecar(path: &Path) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mount_root_is_known_by_its_device_alone() {
+        let start = Some((7, 2));
+        assert!(same_device(true, start, Some((7, 2))));
+        assert!(same_device(true, start, Some((7, 99))));
+        assert!(!same_device(true, start, Some((1, 2))));
+        assert!(!same_device(true, start, None));
+        assert!(same_device(false, start, Some((7, 2))));
+        assert!(!same_device(false, start, Some((7, 99))));
+        assert!(!same_device(false, start, Some((1, 2))));
+        assert!(!same_device(false, start, None));
+    }
     use pdb::rows::{FILE_TYPE_FLAC, FILE_TYPE_M4A, FILE_TYPE_MP3, FILE_TYPE_WAV};
 
     fn track(file_type: u16, sample_depth: u16) -> DeviceTrack {
