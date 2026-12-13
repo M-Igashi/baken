@@ -35,8 +35,12 @@ jobs:
       - run: target/release/baken --version
       - name: Highest glibc version the binary asks for
         run: objdump -T target/release/baken | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
-      # Tests that need ffmpeg or the private fixtures skip themselves.
+      # Tests that need ffmpeg or the private fixtures skip themselves; the
+      # LAME one must run (Ubuntu's LAME 3.100).
+      - run: sudo apt-get update && sudo apt-get install -y libmp3lame0
       - run: cargo test --workspace --locked
+        env:
+          BAKEN_TEST_REQUIRE_LAME: "1"
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   linux-aarch64:
