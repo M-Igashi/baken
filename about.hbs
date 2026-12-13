@@ -8,6 +8,14 @@
 
 Built into every binary by the `libsqlite3-sys` crate for `baken expressport --onelibrary`. SQLite is in the public domain: "The author disclaims copyright to this source code. In place of a legal notice, here is a blessing: May you do good and not evil. May you find forgiveness for yourself and forgive others. May you share freely, never taking more than you give."
 
+## Libraries loaded at run time
+
+### LAME
+
+`baken cdjsafe` and `baken expressport --cdjsafe` encode MP3 with LAME's library (`libmp3lame`), loaded when the first MP3 is encoded; nothing of LAME is built into the `baken` binary. On macOS and Linux it is the copy your package manager installs. The Windows zip carries `libmp3lame-0.dll`, LAME 4.0 built unchanged from LAME's release tarball `lame-4.0.tar.gz` (SHA256 `3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb`, from https://lame.sourceforge.io/) with mingw-w64 (`./configure --host=x86_64-w64-mingw32 --enable-shared --disable-static --disable-frontend --disable-decoder --disable-debug`, script `scripts/build-lame-windows.sh` in the source repository). The same tarball is attached to every GitHub release of baken that ships the DLL.
+
+LAME is free software under the GNU Library General Public License, version 2 or later; its full text is in `LAME-COPYING.txt` in the Windows zip. The DLL is a separate file: you may replace it with your own build of LAME (keep the name `libmp3lame-0.dll`, next to `baken.exe`).
+
 ## Rust crates
 
 {{#each licenses}}
