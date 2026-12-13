@@ -52,4 +52,4 @@ See [rbsort-sort-comparison.md](rbsort-sort-comparison.md) for a 6-track walk-th
 - The `Tonality` field may be in either of rekordbox's key display formats: Alphanumeric (`8A`) or Classic (`Am`, `F#m`, `Db`). A Classic key sorts at its Alphanumeric position (`Am` with `8A`, `C` with `8B`). Anything else is sorted last.
 - Only `KeyType="0"` (TrackID-referenced) playlists are sorted. In all-playlists mode, other playlists pass through unchanged; for a single target, `rbsort` errors out.
 - Only the order of `<TRACK Key="…"/>` references changes. Playlist names, folder structure, `Count`/`Entries` attributes, whitespace and everything else in the XML are preserved byte-for-byte, so running `rbsort` twice on the same file is a no-op.
-- `baken rbsort` does **not** require ffmpeg; only the `headroom` and `cdjsafe` subcommands do.
+- `baken rbsort` never uses ffmpeg.
