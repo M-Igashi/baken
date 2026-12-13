@@ -6,7 +6,8 @@
 //! a player saved there ([`player_saved`]); an export without the three in
 //! `REQUIRED` is an error. The DJ profile `djprofile.nxs` sits
 //! beside them, in the settings directory and on the stick, in a format of
-//! its own (`DJ_PROFILE_SIZE`).
+//! its own (`DJ_PROFILE_SIZE`). The custom jog image goes into the stick's
+//! root ([`custom_image`]).
 
 use anyhow::{bail, Context, Result};
 use baken_core::fsname;
@@ -49,6 +50,42 @@ pub fn default_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(appdata).join(r"Pioneer\rekordbox6"));
     }
     dirs
+}
+
+/// The custom jog display image (issue #439). rekordbox 7.3 keeps it in its
+/// settings directory and writes it, byte for byte, into the stick's root
+/// (not the library folder, also on HFS+) when `DEVSETTING.DAT` byte 0x77 is
+/// 2 ("Custom Image"; 1 is the track's artwork).
+pub const CUSTOM_IMAGE: &str = "rekordbox_customimage.jpeg";
+
+/// What an export does about [`CUSTOM_IMAGE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomImage {
+    /// `DEVSETTING.DAT` is not copied (absent, kept as a player saved it, or
+    /// `no_settings`) or does not ask for the image. An image already on the
+    /// stick is left alone.
+    Off,
+    /// Copy this file into the stick's root.
+    Copy(PathBuf),
+    /// The copied `DEVSETTING.DAT` asks for the image, but the settings
+    /// directory has none: the stick gets the setting without the picture.
+    Missing,
+}
+
+/// [`CustomImage`] for an export that copies `files` from `dir`.
+pub fn custom_image(dir: &Path, files: &[&str]) -> CustomImage {
+    if !files.contains(&"DEVSETTING.DAT") {
+        return CustomImage::Off;
+    }
+    let mode = std::fs::read(dir.join("DEVSETTING.DAT"))
+        .ok()
+        .and_then(|b| b.get(0x77).copied());
+    let image = dir.join(CUSTOM_IMAGE);
+    match mode {
+        Some(2) if image.is_file() => CustomImage::Copy(image),
+        Some(2) => CustomImage::Missing,
+        _ => CustomImage::Off,
+    }
 }
 
 /// The directory holding the required files: `explicit` if given, else the
@@ -307,6 +344,41 @@ mod tests {
             devsetting_message.contains("DEVSETTING.DAT is optional"),
             "{devsetting_message}"
         );
+    }
+
+    /// A valid `DEVSETTING.DAT` with `mode` at 0x77.
+    fn write_devsetting(dir: &Path, mode: u8) {
+        write_valid(dir, "DEVSETTING.DAT");
+        let path = dir.join("DEVSETTING.DAT");
+        let mut b = std::fs::read(&path).unwrap();
+        b[0x77] = mode;
+        let crc = crc16_xmodem(&b[104..136]);
+        b[136..138].copy_from_slice(&crc.to_le_bytes());
+        std::fs::write(&path, b).unwrap();
+        validate(&path).unwrap();
+    }
+
+    #[test]
+    fn the_custom_image_follows_the_copied_devsetting() {
+        let dir = std::env::temp_dir().join(format!("baken-jog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join(CUSTOM_IMAGE);
+        let with = ["MYSETTING.DAT", "DEVSETTING.DAT"];
+
+        write_devsetting(&dir, 2);
+        let missing = custom_image(&dir, &with);
+        std::fs::write(&image, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        let copy = custom_image(&dir, &with);
+        // kept as a player saved it, or `no_settings`
+        let not_copied = custom_image(&dir, &with[..1]);
+        write_devsetting(&dir, 1);
+        let artwork = custom_image(&dir, &with);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(missing, CustomImage::Missing);
+        assert_eq!(copy, CustomImage::Copy(image));
+        assert_eq!(not_copied, CustomImage::Off);
+        assert_eq!(artwork, CustomImage::Off);
     }
 
     #[test]

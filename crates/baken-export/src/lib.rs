@@ -193,6 +193,9 @@ pub struct Plan {
     /// Settings files on the stick that a player saved there (issue #234).
     /// The export leaves them as they are instead of copying rekordbox's.
     pub settings_kept: Vec<settings::PlayerSaved>,
+    /// The custom jog display image the copied `DEVSETTING.DAT` asks for
+    /// (issue #439). A caller should warn on [`settings::CustomImage::Missing`].
+    pub custom_image: settings::CustomImage,
     pub anlz_roots: Vec<PathBuf>,
     pub anlz_files_indexed: usize,
     pub device: PathBuf,
@@ -364,6 +367,8 @@ pub struct Report {
     pub onelibrary_error: Option<String>,
     /// [`Options::my_tags`]: [`EXT_FILE`] was written.
     pub my_tags_written: bool,
+    /// [`Plan::custom_image`] was copied into the stick's root.
+    pub custom_image_written: bool,
     /// Why it was not, though asked for. An old one is removed, as without
     /// the option.
     pub my_tags_error: Option<String>,
@@ -418,15 +423,16 @@ pub fn plan(opts: &Options) -> Result<Plan> {
     } else {
         root.name()
     });
-    let (settings_dir, settings_files, settings_kept) = if opts.no_settings {
-        (None, Vec::new(), Vec::new())
+    let (settings_dir, settings_files, settings_kept, custom_image) = if opts.no_settings {
+        (None, Vec::new(), Vec::new(), settings::CustomImage::Off)
     } else {
         let dir = settings::locate(opts.settings_dir.as_deref())
             .map_err(|searched| Error::SettingsNotFound { searched })?;
         let mut files = settings::files(&dir)?;
         let kept = settings::player_saved(&library_dir, &files);
         files.retain(|f| kept.iter().all(|k| k.file != *f));
-        (Some(dir), files, kept)
+        let image = settings::custom_image(&dir, &files);
+        (Some(dir), files, kept, image)
     };
 
     let library = Library::load(&opts.xml)?;
@@ -652,13 +658,16 @@ pub fn plan(opts: &Options) -> Result<Plan> {
     if opts.onelibrary {
         library_lens.push(onelibrary::estimated_len(&model));
     }
-    let settings_lens: Vec<u64> = match &settings_dir {
+    let mut settings_lens: Vec<u64> = match &settings_dir {
         Some(dir) => settings_files
             .iter()
             .map(|f| dir.join(f).metadata().map_or(0, |m| m.len()))
             .collect(),
         None => Vec::new(),
     };
+    if let settings::CustomImage::Copy(image) = &custom_image {
+        settings_lens.push(image.metadata().map_or(0, |m| m.len()));
+    }
     // macOS puts xattrs on every file a process under a third-party app
     // writes, which FAT and exFAT keep in a `._` file (issue #196)
     let sidecars = cfg!(target_os = "macos")
@@ -693,6 +702,7 @@ pub fn plan(opts: &Options) -> Result<Plan> {
         settings_dir,
         settings_files,
         settings_kept,
+        custom_image,
         anlz_roots,
         anlz_files_indexed: index.files,
         device: opts.device.clone(),
@@ -1363,6 +1373,16 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
             report.unfinished.push(format!("My Settings: {e:#}"));
         }
     }
+    if let settings::CustomImage::Copy(src) = &plan.custom_image {
+        let written = std::fs::read(src)
+            .and_then(|b| fsname::write_atomic(&plan.device.join(settings::CUSTOM_IMAGE), &b));
+        match written {
+            Ok(()) => report.custom_image_written = true,
+            Err(e) => report
+                .unfinished
+                .push(format!("{}: {e}", settings::CUSTOM_IMAGE)),
+        }
+    }
 
     // `wanted` lacks the tracks that failed or whose source is missing, and
     // an earlier export may have left their files on the stick.
@@ -1395,8 +1415,11 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
     }
     remove_apple_double(&library_dir, false, &mut report);
     remove_apple_double(&rb_dir, false, &mut report);
-    for dir in ["Contents", plan.root.name()] {
-        let sidecar = plan.device.join(format!("._{dir}"));
+    let image = report
+        .custom_image_written
+        .then_some(settings::CUSTOM_IMAGE);
+    for name in ["Contents", plan.root.name()].into_iter().chain(image) {
+        let sidecar = plan.device.join(format!("._{name}"));
         match remove_sidecar(&sidecar) {
             Ok(kept) => report.apple_double_kept += usize::from(kept),
             Err(e) => report.unfinished.push(not_removed(&sidecar, &e)),
