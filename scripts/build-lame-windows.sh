@@ -27,12 +27,14 @@ cd "lame-$VERSION"
 
 # LAME calls undeclared legacy ID3 functions, which a C23 compiler rejects
 # (the same workaround as Homebrew's formula). -static-libgcc keeps the DLL
-# free of libgcc_s_seh-1.dll.
+# free of libgcc_s_seh-1.dll. baken only encodes, so LAME 4.0's decoder,
+# which needs libmpg123, is left out.
 ac_cv_prog_cc_c23=no ./configure \
   --host="$HOST" \
   --enable-shared \
   --disable-static \
   --disable-frontend \
+  --disable-decoder \
   --disable-debug \
   CFLAGS="-O2 -Wno-implicit-function-declaration" \
   LDFLAGS="-static-libgcc"
