@@ -1,6 +1,7 @@
 //! CLI wrapper for `baken expressport` (direct USB export, beta from 3.5.0 to 4.2.1).
 
 use anyhow::Result;
+use baken_export::settings::{CustomImage, CUSTOM_IMAGE};
 use baken_export::volume::FileSystem;
 use baken_export::{export, plan, Options, Plan, Report, Root};
 use console::style;
@@ -236,6 +237,19 @@ fn print_plan(plan: &Plan) {
                     kept.join(", ")
                 );
             }
+            match &plan.custom_image {
+                CustomImage::Copy(_) => println!(
+                    "{} Custom jog image: {} into the stick's root",
+                    style("▸").cyan(),
+                    CUSTOM_IMAGE
+                ),
+                CustomImage::Missing => println!(
+                    "{} DEVSETTING.DAT asks for a custom jog image, but {} has no {CUSTOM_IMAGE}: the stick gets the setting without the picture",
+                    style("⚠").yellow(),
+                    dir.display()
+                ),
+                CustomImage::Off => {}
+            }
         }
         None => println!(
             "{} No My Settings: the player keeps its own",
@@ -470,6 +484,13 @@ fn print_report(plan: &Plan, r: &Report) {
             style("•").dim(),
             plan.settings_files.len(),
             library.display()
+        );
+    }
+    if r.custom_image_written {
+        println!(
+            "  {} {}",
+            style("•").dim(),
+            plan.device.join(CUSTOM_IMAGE).display()
         );
     }
 }

@@ -81,12 +81,13 @@ pub struct ExpressportArgs {
     pub anlz_dir: Vec<PathBuf>,
 
     /// Directory holding MYSETTING.DAT, MYSETTING2.DAT, DJMMYSETTING.DAT and,
-    /// optionally, DEVSETTING.DAT and djprofile.nxs (default: rekordbox's own
-    /// settings directory).
+    /// optionally, DEVSETTING.DAT, djprofile.nxs, and the custom jog image
+    /// rekordbox_customimage.jpeg (default: rekordbox's own settings directory).
     #[arg(long, value_name = "DIR")]
     pub settings_dir: Option<PathBuf>,
 
-    /// Write no My Settings and no djprofile.nxs: the player keeps its own settings.
+    /// Write no My Settings, no djprofile.nxs, and no custom jog image: the
+    /// player keeps its own settings.
     #[arg(long, conflicts_with = "settings_dir")]
     pub no_settings: bool,
 
