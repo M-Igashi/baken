@@ -13,6 +13,7 @@ on:
       - "crates/**"
       - "about.toml"
       - "about.hbs"
+      - "scripts/build-lame-windows.sh"
       - ".github/workflows/build.yml"
 
 permissions:
@@ -49,7 +50,20 @@ jobs:
       - run: ls -l target/release/baken
       - run: target/release/baken --version
 
+  # LAME's DLL for the Windows zip, built as release.yml builds it.
+  lame-windows:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: scripts/build-lame-windows.sh lame
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lame-windows-x86_64
+          path: lame/
+
   windows:
+    needs: [lame-windows]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -59,6 +73,29 @@ jobs:
       - run: cargo build --release --locked
       - run: target\release\baken.exe --version
       - run: cargo test -p baken-export --lib --locked -- onelibrary sqlcipher locate prune
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lame-windows-x86_64
+          path: lame
+      # The DLL beside the test binary, as it sits beside baken.exe in the
+      # zip; then the binary started through a symbolic link, as winget
+      # installs a portable package.
+      - name: Transcode with LAME's DLL, no ffmpeg
+        shell: pwsh
+        env:
+          BAKEN_TEST_REQUIRE_LAME: "1"
+        run: |
+          $exe = cargo test -p baken-core --test cdjsafe_lame --locked --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          Copy-Item lame\libmp3lame-0.dll (Split-Path $exe)
+          & $exe --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory links | Out-Null
+          New-Item -ItemType SymbolicLink -Path links\cdjsafe_lame.exe -Target $exe | Out-Null
+          & links\cdjsafe_lame.exe --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   licenses:
     runs-on: ubuntu-latest

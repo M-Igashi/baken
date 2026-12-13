@@ -261,8 +261,29 @@ jobs:
           name: sha256-linux-aarch64
           path: sha256-linux-aarch64.txt
 
+  # LAME's DLL for the Windows zip (issue #418): built from LAME's release
+  # tarball, which the release also carries as the LGPL source offer.
+  build-lame-windows:
+    needs: [check-version]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+
+      - name: Build
+        run: scripts/build-lame-windows.sh lame
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lame-windows-x86_64
+          path: lame/
+
   build-windows:
-    needs: [licenses]
+    needs: [licenses, build-lame-windows]
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -290,13 +311,19 @@ jobs:
           name: third-party-licenses
           path: release
 
+      - name: Download LAME
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lame-windows-x86_64
+          path: lame
+
       - name: Create zip
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          Copy-Item target\release\baken.exe, LICENSE release\
-          Compress-Archive -Path release\baken.exe, release\LICENSE, release\THIRD_PARTY_LICENSES.md -DestinationPath release\baken-${env:VERSION}-windows-x86_64.zip
+          Copy-Item target\release\baken.exe, LICENSE, lame\libmp3lame-0.dll, lame\LAME-COPYING.txt release\
+          Compress-Archive -Path release\baken.exe, release\libmp3lame-0.dll, release\LICENSE, release\THIRD_PARTY_LICENSES.md, release\LAME-COPYING.txt -DestinationPath release\baken-${env:VERSION}-windows-x86_64.zip
 
       - name: Calculate SHA256
         id: sha256
@@ -362,6 +389,7 @@ jobs:
           mv artifacts/linux-x86_64/*.tar.gz release/
           mv artifacts/linux-aarch64/*.tar.gz release/
           mv artifacts/windows-x86_64/*.zip release/
+          mv artifacts/lame-windows-x86_64/lame-*.tar.gz release/
 
       - name: Create checksums file
         env:
@@ -405,6 +433,7 @@ jobs:
             release/baken-${{ steps.version.outputs.VERSION }}-linux-aarch64.tar.gz
             release/baken-${{ steps.version.outputs.VERSION }}-windows-x86_64.zip
             release/baken-${{ steps.version.outputs.VERSION }}-checksums.txt
+            release/lame-*.tar.gz
           body_path: RELEASE_NOTES.md
 
       - name: Create Release (auto-generated notes)
@@ -417,6 +446,7 @@ jobs:
             release/baken-${{ steps.version.outputs.VERSION }}-linux-aarch64.tar.gz
             release/baken-${{ steps.version.outputs.VERSION }}-windows-x86_64.zip
             release/baken-${{ steps.version.outputs.VERSION }}-checksums.txt
+            release/lame-*.tar.gz
           generate_release_notes: true
           body: |
             ## Installation

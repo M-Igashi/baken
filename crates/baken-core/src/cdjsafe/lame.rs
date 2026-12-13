@@ -101,15 +101,32 @@ fn open() -> std::result::Result<libloading::Library, String> {
 }
 
 /// Only next to the executable and in the system directories, never the
-/// working directory or `PATH`.
+/// working directory or `PATH`. "Next to the executable" is also the folder
+/// of the real file when `baken.exe` was started through a symbolic link,
+/// which is how winget installs a portable package (issue #418).
 #[cfg(windows)]
 fn open() -> std::result::Result<libloading::Library, String> {
     use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS};
+    // `canonicalize` answers `\\?\C:\...`; hand the loader the plain form.
+    let real_dir = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent()?.to_str().map(str::to_owned))
+        .map(|dir| match dir.strip_prefix(r"\\?\") {
+            Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+            _ => PathBuf::from(dir),
+        });
     // SAFETY: as above.
     NAMES
         .iter()
         .find_map(|n| {
             unsafe { Library::load_with_flags(*n, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) }.ok()
+        })
+        .or_else(|| {
+            let dir = real_dir?;
+            NAMES
+                .iter()
+                .find_map(|n| unsafe { Library::new(dir.join(n)) }.ok())
         })
         .map(Into::into)
         .ok_or_else(|| "libmp3lame was not found".to_string())
