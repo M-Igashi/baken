@@ -35,7 +35,7 @@ baken expressport <XML> --device <DIR> [--playlist <PATH>]... [--anlz-dir <DIR>]
 | `--no-settings` | Write no My Settings, no `djprofile.nxs`, and no custom jog image; the player keeps its own settings |
 | `--device-name <NAME>` | Name shown on the player (default: the stick's directory name) |
 | `--generate-analysis` | Compute the analysis files from the audio for tracks with no rekordbox analysis (grid and cues still from the XML; no phrase data) |
-| `--cdjsafe` | 320 kbps CBR MP3 for every track (needs ffmpeg) |
+| `--cdjsafe` | 320 kbps CBR MP3 for every track (needs LAME's library) |
 | `--onelibrary` | Also write OneLibrary (`exportLibrary.db`) for the CDJ-3000X, XDJ-AZ, OPUS-QUAD and OMNIS-DUO; checked on an XDJ-AZ so far |
 | `--artwork` | Put the picture embedded in each audio file on the stick as its artwork |
 | `--my-tags <FILE>` | My Tags from a JSON file beside the XML, see [My Tags](#my-tags---my-tags) |

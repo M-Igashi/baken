@@ -14,7 +14,8 @@ Headroom rewrites the audio file in place. It never renames a file, never moves 
 |---|---|---|---|---|
 | MP3 | `global_gain` rewritten in the frame headers, 1.5 dB steps (`mp3rgain`, `undo: false` so no APEv2 tag is appended) | Unchanged, byte for byte apart from the gain bits | Unchanged | Untouched, the container is never opened |
 | AAC (`.m4a`) | Native gain in 1.5 dB steps | Unchanged | Unchanged | Untouched |
-| FLAC, WAV, AIFF, ALAC | ffmpeg volume filter, exact gain, then tmp file plus rename | Changes | Unchanged | Vorbis comments survive ffmpeg; ID3v2 `GEOB`/`PRIV`, the WAV `id3 ` chunk and MP4 `----` atoms are lifted off the source and written back byte for byte (`baken-core` 3.4.0, `src/headroom/tags.rs`) |
+| WAV, AIFF | Samples scaled by the exact gain where they lie, then tmp file plus rename (`src/headroom/pcm.rs`) | Unchanged | Unchanged | Every chunk kept byte for byte; only ReplayGain values (and BWF v2 loudness) removed |
+| FLAC, ALAC | Decoded, exact gain, re-encoded with baken's own encoders, then tmp file plus rename (`src/headroom/flac/`, `alac/`) | Changes | Unchanged | Every metadata block (FLAC, except the seek table) and every box (ALAC) kept; only ReplayGain values removed |
 | MP3/AAC within one 1.5 dB step of the ceiling | Left untouched | Unchanged | Unchanged | Untouched |
 
 Everything a cue point or a beatgrid is anchored to (the file path, the sample position, the duration) is identical before and after. That is why rekordbox, Traktor, Serato and Engine DJ all keep their analysis: there is nothing for them to notice.

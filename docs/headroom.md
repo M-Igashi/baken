@@ -10,7 +10,7 @@ For the background, see the guides: [rekordbox Auto Gain: why it does not reach 
 2. Measures LUFS (Integrated Loudness) and True Peak per ITU-R BS.1770-4, decoding in-process (ffmpeg is used for files the built-in decoder cannot open). A file that does not decode cleanly is reported as damaged and left alone (see [Damaged Files](#damaged-files))
 3. Computes the gain that puts each file's True Peak at the ceiling (-0.5 dBTP by default). Quiet files get a positive gain, loud files a negative one; `--boost-only` restricts this to positive gains.
 4. Categorizes files by processing method:
-   - **Green**: Lossless files (ffmpeg)
+   - **Green**: Lossless files (WAV, AIFF, FLAC, Apple Lossless), exact gain
    - **Yellow**: MP3/AAC files with enough headroom for native lossless gain
    - MP3/AAC files already within one 1.5 dB step of the ceiling are left alone: nothing is re-encoded to move a file by less than a step
 5. Displays categorized report
@@ -93,7 +93,7 @@ $ baken headroom
 ✓ Found 28 audio files
 ✓ Analyzed 28 files
 
-● 3 lossless files (ffmpeg, precise gain)
+● 3 lossless files (precise gain)
   Filename        LUFS    True Peak    Target        Gain
   track01.flac   -13.3    -3.2 dBTP   -0.5 dBTP   +2.7 dB
   track02.aif    -14.1    -4.5 dBTP   -0.5 dBTP   +4.0 dB
@@ -121,7 +121,7 @@ $ baken headroom
 ✓ Backup directory: ./backup
 
 ✓ Done! 8 files processed.
-  • 3 lossless files (ffmpeg)
+  • 3 lossless files
   • 3 MP3 files (native, lossless)
   • 2 AAC/M4A files (native, lossless)
 ```
@@ -134,17 +134,20 @@ baken selects the optimal method for each file based on format and headroom:
 
 | Format | Method | Precision | Quality Loss |
 |--------|--------|-----------|--------------|
-| FLAC, AIFF, WAV | ffmpeg | Arbitrary | None |
+| AIFF, WAV | built-in (samples scaled where they lie) | Arbitrary | None |
+| FLAC | built-in (re-encoded with baken's own FLAC encoder) | Arbitrary | None |
 | MP3, AAC-LC (`.m4a`, `.mp4`, raw `.aac`) | mp3rgain (built-in) | 1.5dB steps | **None** (global_gain modification) |
-| ALAC/M4A | ffmpeg (re-encoded as ALAC) | Arbitrary | **None** (lossless codec) |
+| ALAC/M4A | built-in (re-encoded with baken's own ALAC encoder) | Arbitrary | **None** (lossless codec) |
+
+ffmpeg is optional. When it is installed, it takes the gain of the few lossless files the built-in path does not handle (compressed WAV, and `.m4a` files with more than one track or channels beyond stereo); without it they are listed and left alone.
 
 A lossy file closer to the ceiling than one 1.5 dB step is left alone rather than re-encoded, so no MP3 or AAC ever loses a generation to a gain change.
 
 HE-AAC (v1 and v2, in `.m4a` or raw `.aac`) is skipped and listed after the analysis. `global_gain` only reaches its AAC core: the decoder rebuilds the high band from SBR data stored at absolute levels, so a native gain change would leave the top end where it was, and nothing short of a re-encode can move it ([#268](https://github.com/M-Igashi/baken/issues/268)).
 
-Lossless files are written back in their **original sample format** (a 16-bit AIFF stays 16-bit, a 32-bit float WAV stays 32-bit float), so file size does not grow and float masters are not truncated. FLAC is the one partial exception: ffmpeg's FLAC encoder only accepts 16- and 24-bit output, so an 8-bit FLAC becomes 16-bit and a 20-bit FLAC becomes 24-bit.
+Lossless files are written back in their **original sample format** (a 16-bit AIFF stays 16-bit, a 32-bit float WAV stays 32-bit float), so file size does not grow and float masters are not truncated.
 
-A WAV keeps its header form too. ffmpeg writes `WAVE_FORMAT_EXTENSIBLE` for integer PCM deeper than 16 bits and for anything faster than 48 kHz, so a plain WAV, the way DAWs and download stores write it, gets its own `fmt ` chunk back after the rewrite and reads the same in `baken cdjsafe --check` before and after a run ([#218](https://github.com/M-Igashi/baken/issues/218)).
+A WAV or AIFF keeps its header and every chunk: only the samples change, in place ([#411](https://github.com/M-Igashi/baken/issues/411)). A compressed WAV that goes through ffmpeg gets its own `fmt ` chunk back after the rewrite ([#218](https://github.com/M-Igashi/baken/issues/218)).
 
 ## Raising and lowering
 
@@ -245,6 +248,6 @@ A file with audio frames the decoder rejects is reported as damaged, with the nu
 - **A backup is never replaced.** When the backup folder already holds a file of that name from an earlier run, the new copy is written beside it as `track (2).flac`, so the first copy stays the original
 - **Analyse processed FLAC files again in rekordbox before a USB export from rekordbox.** headroom re-encodes FLAC, which moves every frame, and rekordbox copies the seek table of its earlier analysis onto the stick unchanged, so the player's table no longer points at the frames ([#219](https://github.com/M-Igashi/baken/issues/219)). `baken expressport` rebuilds the table from the file itself. Only FLAC analyses carry such a table, and MP3 and AAC are adjusted in place
 - **Export processed tracks to a stick again, even if they are already on it.** rekordbox copies a track's file only the first time it exports that track; later exports update the track information on the stick but leave the old file there ([AlphaTheta community](https://forums.pioneerdj.com/hc/en-us/community/posts/24823970381465-Metadata-update-export-sync-to-USB), [#257](https://github.com/M-Igashi/baken/issues/257)). Delete the processed tracks from the device in rekordbox (or format the stick) and export again. `baken expressport` copies a changed file again on its own ([#231](https://github.com/M-Igashi/baken/issues/231))
-- **Tags survive the rewrite**: MP3/AAC native gain never rewrites the container, and where ffmpeg does (the lossless formats) the source's raw tags are put back over the output byte for byte. That covers the payloads DJ software writes and ffmpeg has nowhere to put: ID3v2 `GEOB`/`PRIV` frames on MP3, AIFF and WAV, and free-form `----` atoms on ALAC and AAC in `.m4a` ([#117](https://github.com/M-Igashi/baken/issues/117)). A WAV's Broadcast Wave `bext` chunk (description, originator, dates, time reference) goes back the same way, which ffmpeg would write with the description, originator and dates blank; only BWF v2 loudness values are left out, since the gain changes them ([#218](https://github.com/M-Igashi/baken/issues/218))
+- **Tags survive the rewrite**: MP3/AAC native gain never rewrites the container; WAV and AIFF keep every chunk, FLAC every metadata block but its seek table, and ALAC every box, so the payloads DJ software writes stay byte for byte: ID3v2 `GEOB`/`PRIV` frames on MP3, AIFF, and WAV, and free-form `----` atoms on ALAC and AAC in `.m4a` ([#117](https://github.com/M-Igashi/baken/issues/117)). A WAV's Broadcast Wave `bext` chunk stays too; only BWF v2 loudness values are left out, since the gain changes them ([#218](https://github.com/M-Igashi/baken/issues/218)). Files that still go through ffmpeg get their raw tags put back over its output the same way
 - Only files whose True Peak is **more than 0.05 dB away from the ceiling** are shown and processed
 - macOS resource fork files (`._*`) are automatically ignored
