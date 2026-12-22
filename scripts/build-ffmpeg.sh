@@ -1,9 +1,9 @@
 #!/bin/bash
-# Build an LGPL-only ffmpeg/ffprobe (with libmp3lame and libsoxr) as a
+# Build an LGPL-only ffmpeg (with libmp3lame and libsoxr) as a
 # universal macOS bundle for Bake'n Deck for Mac.
 #
 # Output layout (build/ffmpeg-dist):
-#   Helpers/ffmpeg, Helpers/ffprobe       universal executables, rpath = @executable_path/../Frameworks
+#   Helpers/ffmpeg                        universal executable, rpath = @executable_path/../Frameworks
 #   Frameworks/lib*.dylib                 universal shared libraries, install name = @rpath/<name>
 #   BUILDINFO.txt                         versions, hashes and configure flags for the LGPL source offer
 #
@@ -47,7 +47,7 @@ fetch "https://sourceforge.net/projects/soxr/files/soxr-$SOXR_VERSION-Source.tar
 
 # Everything baken actually uses (see baken-core: analyzer, processor, cdjsafe/transcode).
 FFMPEG_FLAGS=(
-  --disable-everything --disable-programs --enable-ffmpeg --enable-ffprobe
+  --disable-everything --disable-programs --enable-ffmpeg
   --disable-doc --disable-debug --disable-autodetect --disable-network
   --disable-static --enable-shared --enable-pic --disable-avdevice
   --disable-gpl --disable-nonfree --disable-version3
@@ -130,10 +130,8 @@ for lib in "$BUILD/prefix-$first_arch"/lib/*.dylib; do
   name="$(basename "$lib")"
   if [ -L "$lib" ]; then ln -sf "$(readlink "$lib")" "$DIST/Frameworks/$name"; fi
 done
-for bin in ffmpeg ffprobe; do
-  inputs=(); for arch in $ARCHES; do inputs+=("$BUILD/prefix-$arch/bin/$bin"); done
-  lipo -create "${inputs[@]}" -output "$DIST/Helpers/$bin"
-done
+inputs=(); for arch in $ARCHES; do inputs+=("$BUILD/prefix-$arch/bin/ffmpeg"); done
+lipo -create "${inputs[@]}" -output "$DIST/Helpers/ffmpeg"
 
 # Make every install name @rpath-relative (lame and soxr are installed with absolute paths)
 fix_names() {
