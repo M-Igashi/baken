@@ -16,7 +16,7 @@ homepage = "https://baken.ravers.workers.dev"
 baken-core = { path = "crates/baken-core", version = "4.20.1" }
 baken-export = { path = "crates/baken-export", version = "4.20.1" }
 thiserror = "2.0"
-quick-xml = "0.42"
+quick-xml = "0.43"
 anyhow = "1.0"
 rayon = "1.12"
 serde = { version = "1.0", features = ["derive"] }
