@@ -1106,9 +1106,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libloading"
@@ -1211,9 +1211,9 @@ dependencies = [
 
 [[package]]
 name = "mp3rgain"
-version = "3.20.0"
+version = "3.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b09737bfec70e6bcb78366be9074623e9753a6f8fe114f0b33579b3edcb85c3"
+checksum = "840bcad1b1e8ca9fb6cbe1f040b7f7f16ce32ee24885867b2a17426024b6e5f3"
 dependencies = [
  "anyhow",
  "colored",
