@@ -3,7 +3,7 @@
 //! or rekordbox deleted stay on their pages with their presence bit cleared;
 //! only live rows count.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::fixed::{self, Preferences};
 use super::page::{HEAP_START, PAGE_LEN};
@@ -275,6 +275,11 @@ pub fn artwork_ids(pdb: &[u8]) -> HashMap<String, u32> {
         .filter(|t| t.artwork_id != 0)
         .map(|t| (t.path, t.artwork_id))
         .collect()
+}
+
+/// The stick path of every track in the stick's `export.pdb`.
+pub(crate) fn track_paths(pdb: &[u8]) -> HashSet<String> {
+    track_rows(pdb).into_iter().map(|t| t.path).collect()
 }
 
 struct TrackRow {

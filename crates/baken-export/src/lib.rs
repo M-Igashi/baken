@@ -603,6 +603,16 @@ pub fn plan(opts: &Options) -> Result<Plan> {
         Some(pdb) if opts.artwork => pdb::read::artwork_ids(pdb),
         _ => HashMap::new(),
     };
+    // An export with artwork leaves without an id only the tracks that have
+    // no picture; one without artwork says nothing about them.
+    let without_picture = match &on_stick {
+        Some(pdb) if !artwork_ids.is_empty() => {
+            let mut paths = pdb::read::track_paths(pdb);
+            paths.retain(|p| !artwork_ids.contains_key(p));
+            paths
+        }
+        _ => HashSet::new(),
+    };
 
     let space = volume::space(&opts.device);
     let build = |tracks: &[PlanTrack]| {
@@ -658,15 +668,15 @@ pub fn plan(opts: &Options) -> Result<Plan> {
     if opts.onelibrary {
         library_lens.push(onelibrary::estimated_len(&model));
     }
-    let mut settings_lens: Vec<u64> = match &settings_dir {
-        Some(dir) => settings_files
-            .iter()
-            .map(|f| dir.join(f).metadata().map_or(0, |m| m.len()))
-            .collect(),
-        None => Vec::new(),
-    };
+    if let Some(dir) = &settings_dir {
+        library_lens.extend(
+            settings_files
+                .iter()
+                .map(|f| dir.join(f).metadata().map_or(0, |m| m.len())),
+        );
+    }
     if let settings::CustomImage::Copy(image) = &custom_image {
-        settings_lens.push(image.metadata().map_or(0, |m| m.len()));
+        library_lens.push(image.metadata().map_or(0, |m| m.len()));
     }
     // macOS puts xattrs on every file a process under a third-party app
     // writes, which FAT and exFAT keep in a `._` file (issue #196)
@@ -685,8 +695,8 @@ pub fn plan(opts: &Options) -> Result<Plan> {
         root,
         &tracks,
         &library_lens,
-        &settings_lens,
         &artwork_ids,
+        &without_picture,
     );
     if let Some(space) = space.filter(|s| s.available < space_needed) {
         return Err(Error::NotEnoughSpace {
@@ -800,6 +810,10 @@ fn too_large(e: pdb::RowTooLarge) -> Error {
 /// directories growing past their first allocation unit, filesystem metadata.
 const SPACE_MARGIN: u64 = 1 << 20;
 
+/// Most that is set aside for analysis and artwork files written again beside
+/// audio that stays: 512 `._` files on 32 KiB clusters.
+const REWRITE_ALLOWANCE: u64 = 16 << 20;
+
 /// Tags and artwork a `--cdjsafe` MP3 carries over from its source.
 const CDJSAFE_TAGS: u64 = 1 << 20;
 
@@ -816,19 +830,25 @@ const ARTWORK_MEDIUM: u64 = 64 << 10;
 ///   `--cdjsafe` 320 kbps over the length plus [`CDJSAFE_TAGS`] unless the
 ///   transcode on the stick is recent enough to stay
 ///   ([`newer_than_source`]);
-/// - every analysis file, see [`anlz_len`], whether or not the stick already
-///   holds those bytes, which only writing them out would tell;
+/// - the analysis files, see [`anlz_len`];
 /// - `export.pdb` and, with `--my-tags`, `exportExt.pdb` as built from the
 ///   plan, `exportLibrary.db` as [`onelibrary::estimated_len`] puts it, the
 ///   settings files, and the directories the run creates;
 /// - with `--artwork`, four thumbnails for every track under the id it
 ///   would get (whether its audio carries a picture is only known once it
-///   is read), at most
-///   [`ARTWORK_SMALL`] and [`ARTWORK_MEDIUM`] bytes;
+///   is read), at most [`ARTWORK_SMALL`] and [`ARTWORK_MEDIUM`] bytes, but
+///   none for a track whose audio stays and that the last export with
+///   artwork found `without_picture`;
 /// - with `sidecars`, the 4 KiB `._` file macOS writes beside every file and
-///   directory the run writes on FAT and exFAT, until the walk at the end of
-///   [`export`] removes it;
+///   directory the run writes on FAT and exFAT, until [`export`] removes it
+///   ([`remove_track_sidecars`]);
 /// - and [`SPACE_MARGIN`].
+///
+/// Analysis and artwork files already beside audio that stays are mostly not
+/// written again, which only making them would tell. What all of them could
+/// add counts up to [`REWRITE_ALLOWANCE`]: in full it grew with the library
+/// and refused a nearly full stick (issue #465). A run that needs more stops
+/// with the old `export.pdb` in place.
 ///
 /// Every file takes whole allocation units of `unit` bytes. A file at the
 /// same path counts against what replaces it, since writing over it frees it
@@ -841,9 +861,10 @@ fn space_needed(
     root: Root,
     tracks: &[PlanTrack],
     library_lens: &[u64],
-    settings_lens: &[u64],
     artwork_ids: &HashMap<String, u32>,
+    without_picture: &HashSet<String>,
 ) -> u64 {
+    let mut audio_stays = Vec::with_capacity(tracks.len());
     for pt in tracks {
         let dt = &pt.device;
         let audio = device_path(&opts.device, &dt.usb_path);
@@ -858,35 +879,35 @@ fn space_needed(
         if let Some(len) = len {
             tally.file(len, on_stick);
         }
+        let stays = len.is_none();
+        audio_stays.push(stays);
         for kind in FileKind::ALL {
             let Some(len) = anlz_len(pt, kind) else {
                 continue;
             };
             let path = device_path(&opts.device, &dt.anlz_path(kind.extension()));
-            let old = tally.existing(&path);
-            tally.file(len, old);
+            tally.beside_audio(&path, len, stays);
         }
     }
     if opts.artwork {
         // the ids `export` hands out, as if every track had a picture
         let mut ids = ArtworkIds::new(artwork_ids);
-        for pt in tracks {
+        for (pt, stays) in tracks.iter().zip(audio_stays) {
+            if stays && without_picture.contains(&pt.device.usb_path) {
+                continue;
+            }
             for (path, medium) in artwork::files(root, ids.assign(&pt.device.usb_path)) {
                 let len = if medium {
                     ARTWORK_MEDIUM
                 } else {
                     ARTWORK_SMALL
                 };
-                let old = tally.existing(&device_path(&opts.device, &path));
-                tally.file(len, old);
+                tally.beside_audio(&device_path(&opts.device, &path), len, stays);
             }
         }
     }
     tally.dir(&opts.device.join(root.name()).join("rekordbox"));
     for &len in library_lens {
-        tally.file(len, None);
-    }
-    for &len in settings_lens {
         tally.file(len, None);
     }
     tally.total()
@@ -900,6 +921,8 @@ struct Tally<'a> {
     sidecar: u64,
     needed: u64,
     freed: u64,
+    /// What writing again every file beside audio that stays would add.
+    rewrites: u64,
     /// Directories looked at, and whether each was on the stick.
     dirs: HashMap<PathBuf, bool>,
     /// The library folder the export writes and the one it renames to it
@@ -916,6 +939,7 @@ impl<'a> Tally<'a> {
             sidecar: 0,
             needed: SPACE_MARGIN,
             freed: 0,
+            rewrites: 0,
             dirs: HashMap::new(),
             moved: None,
         };
@@ -933,6 +957,17 @@ impl<'a> Tally<'a> {
     fn file(&mut self, len: u64, old: Option<u64>) {
         self.needed += self.units(len) + self.sidecar;
         self.freed += old.map_or(0, |old| self.units(old));
+    }
+
+    /// An analysis or artwork file of at most `len` bytes at `path`. One
+    /// already there is probably not written again if the audio `stays`.
+    fn beside_audio(&mut self, path: &Path, len: u64, stays: bool) {
+        match self.existing(path) {
+            Some(old) if stays => {
+                self.rewrites += self.units(len).saturating_sub(self.units(old)) + self.sidecar;
+            }
+            old => self.file(len, old),
+        }
     }
 
     /// Whether `dir` is on the stick. One that is not counts once, as do
@@ -976,7 +1011,7 @@ impl<'a> Tally<'a> {
     }
 
     fn total(&self) -> u64 {
-        self.needed.saturating_sub(self.freed)
+        self.needed.saturating_sub(self.freed) + self.rewrites.min(REWRITE_ALLOWANCE)
     }
 }
 
@@ -1309,6 +1344,11 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
         return Ok(report);
     }
     if let Some(e) = stopped {
+        // The `._` files of this run would take the room the next one needs.
+        if matches!(&e, Error::DeviceWrite { err, .. } if err.kind() == std::io::ErrorKind::StorageFull)
+        {
+            remove_track_sidecars(plan, &mut report);
+        }
         return Err(e);
     }
     // Sources that went away after the plan (a drive unplugged, a share that
@@ -1319,6 +1359,8 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
         });
     }
     still_mounted()?;
+    // Before the library is written, which may need the room (issue #465).
+    remove_track_sidecars(plan, &mut report);
 
     let date = build::today();
     let mut model = build::build(
@@ -1397,21 +1439,6 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
         ] {
             report.pruned += prune_tree(&root, &wanted, &mut report.unfinished);
         }
-    }
-    // Only files written in this run can have gained an AppleDouble file, so
-    // the two big trees are walked only when something was written into them.
-    // Copying the audio without xattrs (`copy_audio`) does not make the walk
-    // unnecessary: macOS adds `com.apple.provenance` to every file a process
-    // under a third-party app (a terminal, Zed) creates, and FAT keeps that
-    // in a `._` file too (issue #196).
-    if report.copied + report.transcoded > 0 || plan.prune {
-        remove_apple_double(&plan.device.join("Contents"), true, &mut report);
-    }
-    if report.anlz_files > 0 || plan.prune {
-        remove_apple_double(&library_dir.join("USBANLZ"), true, &mut report);
-    }
-    if report.artwork > 0 || plan.prune {
-        remove_apple_double(&library_dir.join("Artwork"), true, &mut report);
     }
     remove_apple_double(&library_dir, false, &mut report);
     remove_apple_double(&rb_dir, false, &mut report);
@@ -2199,6 +2226,28 @@ fn not_removed(path: &Path, e: &std::io::Error) -> String {
     format!("could not remove {}: {e}", path.display())
 }
 
+/// Remove the `._` files beside the tracks' audio, analysis and artwork.
+/// Only files written in this run can have gained one, so the big trees are
+/// walked only when something was written into them. Copying the audio without
+/// xattrs ([`copy_audio`]) does not make the walk unnecessary: macOS adds
+/// `com.apple.provenance` to every file a process under a third-party app (a
+/// terminal, Zed) creates, and FAT keeps that in a `._` file too (issue #196).
+fn remove_track_sidecars(plan: &Plan, report: &mut Report) {
+    let library_dir = plan.device.join(plan.root.name());
+    for (dir, written) in [
+        (
+            plan.device.join("Contents"),
+            report.copied + report.transcoded,
+        ),
+        (library_dir.join("USBANLZ"), report.anlz_files),
+        (library_dir.join("Artwork"), report.artwork),
+    ] {
+        if written > 0 || plan.prune {
+            remove_apple_double(&dir, true, report);
+        }
+    }
+}
+
 /// macOS leaves `._*` AppleDouble files on FAT volumes; Linux-based players trip on them.
 /// Those the system refuses to remove are counted in `report.apple_double_kept`.
 fn remove_apple_double(root: &Path, recursive: bool, report: &mut Report) {
@@ -2614,6 +2663,20 @@ mod tests {
         t.file(100, None);
         assert!(t.existing(&device.join("New/x.mp3")).is_none());
         assert_eq!(t.total(), SPACE_MARGIN + 4 * (32 << 10));
+
+        // beside audio that stays, a file already there counts up to the
+        // allowance only, a missing one in full (issue #465)
+        let mut t = Tally::new(&device, 32 << 10, true);
+        let there = device.join("Contents/old.mp3");
+        t.beside_audio(&there, 40_000, true);
+        assert_eq!(t.total(), SPACE_MARGIN + 2 * (32 << 10));
+        for _ in 0..1000 {
+            t.beside_audio(&there, 5000, true);
+        }
+        assert_eq!(t.total(), SPACE_MARGIN + REWRITE_ALLOWANCE);
+        t.beside_audio(&device.join("Contents/new.DAT"), 5000, true);
+        t.beside_audio(&there, 5000, false);
+        assert_eq!(t.total(), SPACE_MARGIN + REWRITE_ALLOWANCE + 3 * (32 << 10));
         std::fs::remove_dir_all(&device).unwrap();
     }
 
