@@ -24,7 +24,7 @@ pub use lame::{lame_version, set_libmp3lame};
 pub use location::{decode_location, encode_location, sanitize_filename, stick_path};
 pub(crate) use source::unrecognised;
 pub use source::{probe, SourceInfo};
-pub use transcode::{check_encoder, shift_for, shift_of, transcode};
+pub use transcode::{check_encoder, shift_for, shift_of, transcode, Transcoded};
 pub use xml::CDJSAFE_FOLDER_NAME;
 
 use anyhow::Context;
@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::fsname::write_atomic;
+use crate::headroom::DecodeErrors;
 use crate::rbsort::{find_playlists, split_playlist_path};
 use crate::{CancelToken, Error, Progress, Result};
 
@@ -148,6 +149,9 @@ pub struct Report {
     /// Names of tracks skipped because their sources could not be reached
     /// (see [`Plan::skipped`]).
     pub skipped: Vec<String>,
+    /// Tracks with packets that did not decode, by name: the MP3 is silent
+    /// there (issue #467).
+    pub damaged: Vec<(String, DecodeErrors)>,
 }
 
 impl Report {
@@ -290,7 +294,7 @@ pub fn convert(
     let total = plan.sources.len();
     let done = AtomicUsize::new(0);
 
-    let results: Vec<Option<anyhow::Result<(Action, f64)>>> = plan
+    let results: Vec<Option<anyhow::Result<(Action, Transcoded)>>> = plan
         .sources
         .par_iter()
         .zip(&dest_paths)
@@ -310,12 +314,14 @@ pub fn convert(
 
     let mut actions = Vec::with_capacity(total);
     let mut shifts = Vec::with_capacity(total);
+    let mut damaged = Vec::new();
     let mut failures = Vec::new();
     for (src, result) in plan.sources.iter().zip(results.into_iter().flatten()) {
         match result {
-            Ok((action, shift)) => {
+            Ok((action, made)) => {
                 actions.push(action);
-                shifts.push(shift);
+                shifts.push(made.shift);
+                damaged.extend(made.errors.map(|e| (src.name.clone(), e)));
             }
             Err(e) => failures.push(format!("{}: {:#}", src.name, e)),
         }
@@ -389,6 +395,7 @@ pub fn convert(
             .map(|p| format!("{CDJSAFE_FOLDER_NAME}/{}", p.path.join("/")))
             .collect(),
         skipped: plan.skipped.iter().map(|s| s.name.clone()).collect(),
+        damaged,
     })
 }
 
@@ -444,9 +451,10 @@ fn plan_filenames(sources: &[SourceTrack], out_dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What was done with the track, and by how many seconds its cues and grid
-/// have to move to stay on the MP3's audio (0 for a copy).
-fn process_track(src: &SourceTrack, dst: &Path) -> anyhow::Result<(Action, f64)> {
+/// What was done with the track, and the MP3 made of it: by how many seconds
+/// its cues and grid have to move to stay on the audio (0 for a copy), and
+/// what of the source did not decode.
+fn process_track(src: &SourceTrack, dst: &Path) -> anyhow::Result<(Action, Transcoded)> {
     let src_path = Path::new(&src.location);
     // The XML keeps `dst` as planned; only the file on disk takes the native name.
     let dst = &crate::fsname::native(dst);
@@ -459,15 +467,19 @@ fn process_track(src: &SourceTrack, dst: &Path) -> anyhow::Result<(Action, f64)>
 
     if info.is_compatible_mp3() {
         fs::copy(src_path, dst).context("Failed to copy")?;
-        Ok((Action::Copy, 0.0))
+        let copy = Transcoded {
+            shift: 0.0,
+            errors: None,
+        };
+        Ok((Action::Copy, copy))
     } else {
-        let shift = transcode::transcode(src_path, dst)?;
+        let made = transcode::transcode(src_path, dst)?;
         let action = if info.is_lossy() {
             Action::ReencodeLossy
         } else {
             Action::Reencode
         };
-        Ok((action, shift))
+        Ok((action, made))
     }
 }
 

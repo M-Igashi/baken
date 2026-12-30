@@ -17,10 +17,12 @@ use crate::{Error, Result};
 
 /// Decode the default audio track of `file`, handing every decoded buffer to
 /// `sink` as interleaved f32 with its sample rate and channel count, and return
-/// the codec. `extension` is a hint for the format probe. Rate and channel
+/// the codec, with the packets that did not decode. `extension` is a hint for the format probe. Rate and channel
 /// count come from the decoded buffers rather than the container, since AAC
 /// parameters may not name a channel layout at all. Fails when they change
-/// mid-file or when nothing decodes; packets that fail to decode are skipped.
+/// mid-file or when nothing decodes. A packet that fails to decode comes out as
+/// the silence it lasts, so that the audio after it keeps its place against
+/// the grid and the cues (issue #467).
 ///
 /// The audio is on the timeline rekordbox and the players use, so that
 /// waveforms made from it line up with their grids and cues (issue #374): an
@@ -31,14 +33,11 @@ pub fn decode_with(
     file: File,
     extension: Option<&str>,
     sink: impl FnMut(&[f32], u32, usize),
-) -> Result<Codec> {
-    decode(file, extension, sink)
-        .map(|(codec, _)| codec)
-        .map_err(Error::from)
+) -> Result<(Codec, Option<DecodeErrors>)> {
+    decode(file, extension, sink).map_err(Error::from)
 }
 
-/// [`decode_with`] for the crate's own callers, which work in `anyhow`, plus
-/// the packets that were skipped.
+/// [`decode_with`] for the crate's own callers, which work in `anyhow`.
 pub(crate) fn decode(
     file: File,
     extension: Option<&str>,
@@ -75,6 +74,7 @@ pub(crate) fn decode_from(
         .default_track(TrackType::Audio)
         .ok_or_else(|| anyhow!("no audio track"))?;
     let track_id = track.id;
+    let time_base = track.time_base;
     let params = track
         .codec_params
         .as_ref()
@@ -93,6 +93,9 @@ pub(crate) fn decode_from(
     let mut buf: Vec<f32> = Vec::new();
     let mut frames = 0u64;
     let mut errors: Option<DecodeErrors> = None;
+    // Seconds of packets that did not decode, owed as silence until the next
+    // one that does: the rate and channel count may not be known before.
+    let mut lost = 0.0;
     while let Some(packet) = format.next_packet()? {
         if packet.track_id != track_id {
             continue;
@@ -107,6 +110,11 @@ pub(crate) fn decode_from(
             // decoder cannot handle at all still go to the fallback.
             Err(_) => {
                 let first_at = spec.map_or(0.0, |(rate, _)| frames as f64 / f64::from(rate));
+                // The trimmed parts count: the decoder is not gapless.
+                let ticks = packet.dur.get() + packet.trim_start.get() + packet.trim_end.get();
+                lost += time_base.map_or(0.0, |tb| {
+                    ticks as f64 * f64::from(tb.numer.get()) / f64::from(tb.denom.get())
+                });
                 errors
                     .get_or_insert(DecodeErrors {
                         count: 0,
@@ -127,13 +135,37 @@ pub(crate) fn decode_from(
             frames += lead as u64;
             lead = 0;
         }
+        if lost > 0.0 {
+            silence(lost, current, &mut frames, &mut sink);
+            lost = 0.0;
+        }
         buf.clear();
         decoded.copy_to_vec_interleaved(&mut buf);
         frames += (buf.len() / current.1) as u64;
         sink(&buf, current.0, current.1);
     }
-    spec.map(|_| (codec, errors))
-        .ok_or_else(|| anyhow!("no audio decoded"))
+    let spec = spec.ok_or_else(|| anyhow!("no audio decoded"))?;
+    if lost > 0.0 {
+        silence(lost, spec, &mut frames, &mut sink);
+    }
+    Ok((codec, errors))
+}
+
+/// Hand `sink` that many seconds of silence, a packet's worth at a time.
+fn silence(
+    seconds: f64,
+    (rate, channels): (u32, usize),
+    frames: &mut u64,
+    sink: &mut impl FnMut(&[f32], u32, usize),
+) {
+    let mut left = (seconds * f64::from(rate)).round() as usize;
+    let zeros = vec![0.0; 1152 * channels];
+    *frames += left as u64;
+    while left > 0 {
+        let n = left.min(1152);
+        sink(&zeros[..n * channels], rate, channels);
+        left -= n;
+    }
 }
 
 fn codec_from_id(id: AudioCodecId) -> Codec {
@@ -195,7 +227,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let _ = std::fs::remove_file(&path);
-        assert_eq!((codec, spec), (Codec::Lossless, (44100, 2)));
+        assert_eq!((codec, spec), ((Codec::Lossless, None), (44100, 2)));
         assert_eq!(decoded.len(), 88200);
         assert!((decoded[2 * 10] - (0.5f64.sin() * 16000.0) as i16 as f32 / 32768.0).abs() < 1e-6);
     }

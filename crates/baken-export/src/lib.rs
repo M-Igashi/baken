@@ -29,6 +29,8 @@ use anlz::locate::{read_optional, AnlzIndex, Entry};
 use anlz::rewrite::{self, FileKind, Mp3Audio};
 use anlz::section::AnlzFile;
 use anyhow::Context as _;
+use baken_core::cdjsafe::Transcoded;
+use baken_core::headroom::DecodeErrors;
 use baken_core::{fsname, CancelToken, Progress};
 use build::DeviceTrack;
 use collection::Library;
@@ -383,6 +385,10 @@ pub struct Report {
     /// Such tables that could not be rebuilt, because the file's frames could
     /// not all be found, and were left out.
     pub seek_tables_dropped: usize,
+    /// Tracks whose audio has packets that do not decode, by name: found
+    /// while transcoding or generating the analysis, which are silent there
+    /// (issue #467). A plain copy with rekordbox's analysis is not decoded.
+    pub damaged: Vec<(String, DecodeErrors)>,
     pub cancelled: bool,
     pub failures: Vec<Failure>,
     /// What could not be done after `export.pdb` was written: copying My
@@ -1269,6 +1275,7 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
                 stopped = Some(e);
                 break;
             }
+            let damage = prepared.as_ref().ok().and_then(|p| p.errors);
             match prepared.and_then(|p| write_track(plan, pt, p, &mut artwork_ids, &mut report)) {
                 Ok(dt) => {
                     wanted.insert(device_path(&plan.device, &dt.usb_path));
@@ -1280,6 +1287,8 @@ pub fn export(plan: &Plan, progress: &dyn Progress, cancel: &CancelToken) -> Res
                             wanted.insert(device_path(&plan.device, &path));
                         }
                     }
+                    let name = || pt.device.track.name.clone();
+                    report.damaged.extend(damage.map(|e| (name(), e)));
                     exported.push(dt);
                 }
                 Err(e) => {
@@ -1548,6 +1557,8 @@ struct Prepared {
     seek_table: Option<SeekTable>,
     audio: Audio,
     artwork: Artwork,
+    /// Packets of the source that did not decode.
+    errors: Option<DecodeErrors>,
 }
 
 /// `--artwork`: what a track's four thumbnail files get.
@@ -1595,11 +1606,11 @@ impl Drop for TempFile {
 }
 
 fn prepare(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<Prepared> {
-    let (audio, mp3, shift) = if plan.cdjsafe {
-        let (audio, mp3, shift) = cdjsafe_audio(plan, pt)?;
-        (audio, Some(mp3), shift)
+    let (audio, mp3, shift, errors) = if plan.cdjsafe {
+        let (audio, mp3, made) = cdjsafe_audio(plan, pt)?;
+        (audio, Some(mp3), made.shift, made.errors)
     } else {
-        (Audio::Source, None, 0.0)
+        (Audio::Source, None, 0.0, None)
     };
     let mut prepared = prepare_analysis(plan, pt, shift)?;
     // `PVBR` describes the MP3 that ends up on the stick, whichever that is
@@ -1614,6 +1625,7 @@ fn prepare(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<Prepared> {
         }
     }
     prepared.audio = audio;
+    prepared.errors = prepared.errors.or(errors);
     if plan.artwork {
         prepared.artwork = if artwork_on_stick(plan, pt, &prepared.audio) {
             Artwork::OnStick
@@ -1651,15 +1663,19 @@ fn artwork_on_stick(plan: &Plan, pt: &PlanTrack, audio: &Audio) -> bool {
             .all(|(path, _)| len(path).is_some_and(|n| n > 0))
 }
 
-/// `--cdjsafe`: the MP3 for the stick, its frames, and the seconds by
-/// which it plays later than the source (what the analysis has to move by,
-/// issue #374). It is encoded here on the worker so that the encoder never
+/// `--cdjsafe`: the MP3 for the stick, its frames, and by how many seconds
+/// it plays later than the source (what the analysis has to move by, issue
+/// #374). It is encoded here on the worker so that the encoder never
 /// waits for the stick and the stick sees one plain copy (issue #197). A
 /// source that is already 320 kbps CBR MP3 goes as it is, and a copy of it
 /// already on the stick is judged by its bytes in [`write_track`] like any
 /// copied track. A transcode already on the stick is kept only when it still
 /// fits its source (issue #231).
-fn cdjsafe_audio(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<(Audio, Mp3Audio, f64)> {
+fn cdjsafe_audio(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<(Audio, Mp3Audio, Transcoded)> {
+    let unread = |shift| Transcoded {
+        shift,
+        errors: None,
+    };
     let info = baken_core::cdjsafe::probe(&pt.source)?;
     if info.is_compatible_mp3() {
         // The stick's own transcode standing in for a source that is away
@@ -1668,16 +1684,20 @@ fn cdjsafe_audio(plan: &Plan, pt: &PlanTrack) -> anyhow::Result<(Audio, Mp3Audio
             true => baken_core::cdjsafe::shift_of(&pt.source).unwrap_or(0.0),
             false => 0.0,
         };
-        return Ok((Audio::Source, rewrite::mp3_audio(&pt.source)?, shift));
+        return Ok((
+            Audio::Source,
+            rewrite::mp3_audio(&pt.source)?,
+            unread(shift),
+        ));
     }
     let shift = baken_core::cdjsafe::shift_for(&pt.source, &info);
     if let Some(mp3) = transcode_on_stick(plan, pt, shift) {
-        return Ok((Audio::OnStick, mp3, shift));
+        return Ok((Audio::OnStick, mp3, unread(shift)));
     }
     let tmp = TempFile::new("mp3");
-    let shift = baken_core::cdjsafe::transcode(&pt.source, &tmp.0)?;
+    let made = baken_core::cdjsafe::transcode(&pt.source, &tmp.0)?;
     let mp3 = rewrite::mp3_audio(&tmp.0)?;
-    Ok((Audio::Transcoded(tmp), mp3, shift))
+    Ok((Audio::Transcoded(tmp), mp3, made))
 }
 
 /// How much later than the source's last change a transcode on the stick
@@ -1751,6 +1771,7 @@ fn prepare_analysis(plan: &Plan, pt: &PlanTrack, shift: f64) -> anyhow::Result<P
             files: FileKind::ALL.into_iter().zip(files).collect(),
             device: with_measured(&pt.device, &audio, mp3),
             generated: true,
+            errors: audio.errors,
             seek_table: None,
             audio: Audio::Source,
             artwork: Artwork::None,
@@ -1786,6 +1807,7 @@ fn prepare_analysis(plan: &Plan, pt: &PlanTrack, shift: f64) -> anyhow::Result<P
         files,
         device: pt.device.clone(),
         generated: false,
+        errors: None,
         seek_table,
         audio: Audio::Source,
         artwork: Artwork::None,
@@ -2287,6 +2309,7 @@ mod tests {
     /// 200.5 seconds of stereo at 44.1 kHz.
     fn audio() -> Measured {
         Measured {
+            errors: None,
             sample_rate: 44100,
             channels: 2,
             frames: 44100 * 401 / 2,

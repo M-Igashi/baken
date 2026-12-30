@@ -56,7 +56,7 @@ fn a_wav_transcodes_with_lame_alone() {
     let src = dir.join("tone.wav");
     let out = dir.join("tone.mp3");
     write_wav(&src);
-    let shift = cdjsafe::transcode(&src, &out).unwrap();
+    let shift = cdjsafe::transcode(&src, &out).unwrap().shift;
     let header = cdjsafe::lead_samples(&mut std::fs::File::open(&out).unwrap());
     let len = std::fs::metadata(&out).unwrap().len();
     std::fs::remove_dir_all(&dir).unwrap();

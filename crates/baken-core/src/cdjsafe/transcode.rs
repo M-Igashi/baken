@@ -7,6 +7,7 @@ use super::lame::{self, Encoder};
 use super::resample::Resampler;
 use super::source::{probe, SourceInfo};
 use super::tags;
+use crate::headroom::DecodeErrors;
 
 /// The CDJ-safe output profile (locked in issue #40): 320 kbps CBR MP3 @ 44.1 kHz,
 /// ID3v2.3, soxr very-high resampling, channels preserved.
@@ -53,12 +54,16 @@ pub fn shift_for(src: &Path, info: &SourceInfo) -> f64 {
     source_lag(src, info).max(0) as f64 / f64::from(SAFE_SAMPLE_RATE)
 }
 
-/// The audio filter that resamples to 44.1 kHz (`resampler`, empty for
+/// The audio filter that fills a packet the decoder rejected with silence
+/// (`async=1`, by its timestamps; it changes nothing where there is no gap),
+/// resamples to 44.1 kHz (`resampler`, empty for
 /// ffmpeg's default), counts time from the first sample (the delay kept by
 /// `skip_manual` starts before zero), and puts `silence` samples before the
 /// audio.
 fn audio_filter(resampler: &str, silence: i64) -> String {
-    let base = format!("aresample={SAFE_SAMPLE_RATE}{resampler},asetpts=N/SR/TB");
+    let base = format!(
+        "aresample=async=1:min_hard_comp=0.005,aresample={SAFE_SAMPLE_RATE}{resampler},asetpts=N/SR/TB"
+    );
     match silence {
         n if n > 0 => format!("{base},adelay=delays={n}S:all=1"),
         _ => base,
@@ -107,13 +112,23 @@ pub fn check_encoder() -> crate::Result<()> {
     )))
 }
 
+/// What [`transcode`] made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transcoded {
+    /// Seconds by which the MP3 plays later than its source.
+    pub shift: f64,
+    /// Packets of the source that did not decode; the MP3 is silent there
+    /// and keeps its timing (issue #467).
+    pub errors: Option<DecodeErrors>,
+}
+
 /// Re-encode `src` to the CDJ-safe profile at `dst`: decoded in-process,
 /// resampled to 44.1 kHz when it is at another rate, and encoded by LAME
 /// (issue #415). ffmpeg, when it is installed, takes the sources this cannot
 /// decode whole (HE-AAC, more than two channels, a format symphonia does not
 /// read) and every source when LAME's library is not found.
 ///
-/// Returns the seconds by which the MP3 plays later than `src`, on the
+/// [`Transcoded::shift`] is by how much the MP3 plays later than `src`, on the
 /// timeline rekordbox and the players use: they decode an MP3 without cutting
 /// the encoder delay its LAME header states and play the header frame as
 /// silence, which comes to 51 ms for most sources and 25 ms for an MP3 whose
@@ -121,24 +136,27 @@ pub fn check_encoder() -> crate::Result<()> {
 /// and waveforms by that much; every sample of the source is kept (issue
 /// #374). Only an MPEG-2.5 source with a played header frame would come out early
 /// instead; it gets that much silence in front and a shift of 0.
-pub fn transcode(src: &Path, dst: &Path) -> Result<f64> {
+pub fn transcode(src: &Path, dst: &Path) -> Result<Transcoded> {
     let info = probe(src)?;
     let lag = source_lag(src, &info);
     let (shift, silence) = (lag.max(0), (-lag).max(0));
-    match natively(src, dst, &info, shift, silence) {
-        Ok(()) => {}
+    let errors = match natively(src, dst, &info, shift, silence) {
+        Ok(errors) => errors,
         Err(Native::Failed(e)) => {
             let _ = std::fs::remove_file(dst);
             return Err(e);
         }
         Err(Native::Unsupported(why)) => {
             let _ = std::fs::remove_file(dst);
-            with_ffmpeg(src, dst, shift, silence, &why)?;
+            with_ffmpeg(src, dst, shift, silence, &why)?
         }
-    }
+    };
     super::match_header_frame(dst)
         .with_context(|| format!("writing the header frame of {}", dst.display()))?;
-    Ok(shift as f64 / f64::from(SAFE_SAMPLE_RATE))
+    Ok(Transcoded {
+        shift: shift as f64 / f64::from(SAFE_SAMPLE_RATE),
+        errors,
+    })
 }
 
 /// Why [`natively`] made no MP3.
@@ -228,7 +246,7 @@ fn natively(
     info: &SourceInfo,
     shift: i64,
     silence: i64,
-) -> std::result::Result<(), Native> {
+) -> std::result::Result<Option<DecodeErrors>, Native> {
     if let Err(why) = lame::lame_version() {
         return Err(Native::Unsupported(why.to_string()));
     }
@@ -274,13 +292,14 @@ fn natively(
         return Err(why);
     }
     let errors = match decoded {
-        Ok((_, errors)) => errors.map_or(0, |e| e.count as usize),
+        Ok((_, errors)) => errors,
         Err(e) => return Err(Native::Unsupported(format!("{e:#}"))),
     };
-    if errors > MAX_DECODE_ERRORS {
+    if let Some(e) = errors.filter(|e| e.count > MAX_DECODE_ERRORS) {
         return Err(Native::Failed(anyhow!(
-            "{errors} packets of {} do not decode: the audio is damaged or encrypted, \
+            "{} packets of {} do not decode: the audio is damaged or encrypted, \
              so an MP3 made from it would not be the track",
+            e.count,
             src.display()
         )));
     }
@@ -303,7 +322,7 @@ fn natively(
     }
     file.seek(SeekFrom::Start(tag.len() as u64))?;
     file.write_all(&frame)?;
-    Ok(())
+    Ok(errors)
 }
 
 /// [`transcode`] through ffmpeg, for a source the native path left for
@@ -311,7 +330,13 @@ fn natively(
 /// decode keeps. Metadata is carried over (`-map_metadata 0`) and written as
 /// ID3v2.3; front-cover artwork is kept, re-encoded to JPEG and capped at
 /// 500×500.
-fn with_ffmpeg(src: &Path, dst: &Path, shift: i64, silence: i64, why: &str) -> Result<()> {
+fn with_ffmpeg(
+    src: &Path,
+    dst: &Path,
+    shift: i64,
+    silence: i64,
+    why: &str,
+) -> Result<Option<DecodeErrors>> {
     // Preferred: soxr very-high resampling. Not every ffmpeg build has
     // libsoxr, so fall back to the default swresample on failure.
     let resamplers = [":resampler=soxr:precision=28", ""];
@@ -346,7 +371,10 @@ fn with_ffmpeg(src: &Path, dst: &Path, shift: i64, silence: i64, why: &str) -> R
         if output.status.success() {
             let errors = decode_errors(&stderr);
             if errors <= MAX_DECODE_ERRORS {
-                return Ok(());
+                return Ok((errors > 0).then_some(DecodeErrors {
+                    count: errors,
+                    first_at: None,
+                }));
             }
             let _ = std::fs::remove_file(dst);
             bail!(
@@ -367,21 +395,21 @@ fn with_ffmpeg(src: &Path, dst: &Path, shift: i64, silence: i64, why: &str) -> R
     ))
 }
 
-/// A few bad frames in an old rip are tolerated (the MP3 still plays and
-/// lines up); hundreds mean noise decoded from a damaged or encrypted stream,
+/// A few bad frames in an old rip are tolerated: they become silence, the
+/// rest stays in place, and the report names the track. Hundreds mean noise decoded from a damaged or encrypted stream,
 /// which is what an AAC with corrupt audio data gave through ffmpeg in the
 /// rbxport comparison (1,667 errors, 334 s of noise from 373 s).
-const MAX_DECODE_ERRORS: usize = 10;
+const MAX_DECODE_ERRORS: u32 = 10;
 
 /// Lines in ffmpeg's log that report a packet it could not decode.
-fn decode_errors(stderr: &str) -> usize {
+fn decode_errors(stderr: &str) -> u32 {
     stderr
         .lines()
         .filter(|l| {
             l.contains("Error submitting packet to decoder")
                 || l.contains("Error while decoding stream")
         })
-        .count()
+        .count() as u32
 }
 
 #[cfg(test)]
@@ -406,11 +434,11 @@ mod tests {
     fn audio_filter_pads_only_what_would_come_out_early() {
         assert_eq!(
             audio_filter(":resampler=soxr:precision=28", -2257),
-            "aresample=44100:resampler=soxr:precision=28,asetpts=N/SR/TB"
+            "aresample=async=1:min_hard_comp=0.005,aresample=44100:resampler=soxr:precision=28,asetpts=N/SR/TB"
         );
         assert_eq!(
             audio_filter("", 918),
-            "aresample=44100,asetpts=N/SR/TB,adelay=delays=918S:all=1"
+            "aresample=async=1:min_hard_comp=0.005,aresample=44100,asetpts=N/SR/TB,adelay=delays=918S:all=1"
         );
     }
 
@@ -585,6 +613,82 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames that do not decode become silence, and what follows stays where
+    /// it was, natively and through ffmpeg (issue #467).
+    #[test]
+    fn a_damaged_frame_does_not_move_the_rest() {
+        let dir = std::env::temp_dir().join(format!("baken-damaged-mp3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clean = dir.join("clean.mp3");
+        let clicks = "aevalsrc=if(eq(mod(n\\,22050)\\,11025)\\,0.9\\,0):s=44100:d=4";
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", clicks])
+            .args([
+                "-ac",
+                "2",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "320k",
+                "-id3v2_version",
+                "0",
+            ])
+            .arg(&clean)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg not available, skipping");
+            return;
+        }
+        // Between the clicks at 1.75 and 2.25 s, eight frames keep their
+        // header and lose their side info.
+        let mut bytes = std::fs::read(&clean).unwrap();
+        let (mut at, mut frame) = (0, 0);
+        while at + 36 <= bytes.len() {
+            if (72..80).contains(&frame) {
+                bytes[at + 4..at + 36].fill(0xFF);
+            }
+            at += 144 * 320_000 / 44100 + usize::from(bytes[at + 2] >> 1 & 1);
+            frame += 1;
+        }
+        let damaged = dir.join("damaged.mp3");
+        std::fs::write(&damaged, &bytes).unwrap();
+
+        let clicks = |path: &Path| -> Vec<usize> {
+            let mut mono = Vec::new();
+            crate::decode::decode_with(File::open(path).unwrap(), Some("mp3"), |buf, _, ch| {
+                mono.extend(buf.chunks(ch).map(|f| f[0].abs()));
+            })
+            .unwrap();
+            let loud = (0..mono.len()).filter(|&i| mono[i] > 0.4);
+            let mut found: Vec<usize> = Vec::new();
+            for i in loud {
+                if found.last().is_none_or(|&last| i - last > 1000) {
+                    found.push(i);
+                }
+            }
+            found
+        };
+        let info = probe(&clean).unwrap();
+        let out = dir.join("out.mp3");
+        assert_eq!(clicks(&clean).len(), 8);
+        assert_eq!(clicks(&damaged), clicks(&clean), "decoded");
+        if let Ok(errors) = natively(&clean, &out, &info, 0, 0) {
+            assert_eq!(errors, None);
+            let expected = clicks(&out);
+            let errors = natively(&damaged, &out, &info, 0, 0).ok().flatten();
+            let errors = errors.expect("damage not reported");
+            assert!(errors.count >= 8, "{errors:?}");
+            assert!((1.8..2.0).contains(&errors.first_at.unwrap()), "{errors:?}");
+            assert_eq!(clicks(&out), expected, "natively");
+        }
+        assert_eq!(with_ffmpeg(&clean, &out, 0, 0, "test").unwrap(), None);
+        let expected = clicks(&out);
+        let errors = with_ffmpeg(&damaged, &out, 0, 0, "test").unwrap();
+        assert!(errors.is_some_and(|e| e.count >= 8), "{errors:?}");
+        assert_eq!(clicks(&out), expected, "through ffmpeg");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

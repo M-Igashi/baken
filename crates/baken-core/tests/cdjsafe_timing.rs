@@ -145,7 +145,9 @@ fn a_transcode_keeps_the_source_timeline() {
             continue;
         }
         let out = dir.join(format!("{name}.cdjsafe.mp3"));
-        let shift = cdjsafe::transcode(&src, &out).unwrap();
+        let made = cdjsafe::transcode(&src, &out).unwrap();
+        assert_eq!(made.errors, None, "{name}");
+        let shift = made.shift;
         assert_eq!(cdjsafe::shift_of(&out), Some(shift), "{name}: no note");
         assert_eq!(cdjsafe::shift_of(&src), None);
         let expected = expected.unwrap_or_else(|| {

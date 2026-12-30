@@ -27,6 +27,7 @@
 
 use crate::anlz::section::{section, Section};
 use baken_core::decode::decode_with;
+use baken_core::headroom::DecodeErrors;
 use std::path::Path;
 
 /// Preview and detail waveforms of one track.
@@ -275,6 +276,8 @@ pub struct Measured {
     pub frames: u64,
     pub(crate) columns: Vec<Column>,
     pub(crate) millis: Millis,
+    /// Packets that did not decode, measured as silence (issue #467).
+    pub errors: Option<DecodeErrors>,
 }
 
 impl Measured {
@@ -386,6 +389,7 @@ impl Meter {
             self.millis.push(self.running.close());
         }
         Measured {
+            errors: None,
             sample_rate: self.sample_rate,
             channels: self.channels,
             frames: self.frames,
@@ -428,7 +432,7 @@ pub fn measure_delayed(path: &Path, delay: f64) -> anyhow::Result<Measured> {
     let file = std::fs::File::open(path)?;
     let extension = path.extension().and_then(|e| e.to_str());
     let mut meter: Option<Meter> = None;
-    decode_with(file, extension, |chunk, rate, channels| {
+    let (_, errors) = decode_with(file, extension, |chunk, rate, channels| {
         meter
             .get_or_insert_with(|| {
                 let mut meter = Meter::new(rate, channels);
@@ -438,7 +442,8 @@ pub fn measure_delayed(path: &Path, delay: f64) -> anyhow::Result<Measured> {
             })
             .push(chunk)
     })?;
-    Ok(meter.map(Meter::finish).unwrap_or_default())
+    let measured = meter.map(Meter::finish).unwrap_or_default();
+    Ok(Measured { errors, ..measured })
 }
 
 /// `floor(31.5 * (peak / track peak)^2)`, rekordbox's height rule.
