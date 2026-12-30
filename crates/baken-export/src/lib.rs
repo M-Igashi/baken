@@ -1907,7 +1907,11 @@ fn write_track(
             match audio_kept.then(|| artwork_ids.kept(&pt.device.usb_path)) {
                 Some(Some(id)) => {
                     report.artwork += 1;
-                    report.artwork_unchanged += 4;
+                    report.artwork_unchanged += if plan.onelibrary {
+                        match_b_files(plan, id)?
+                    } else {
+                        4
+                    };
                     prepared.device.artwork_id = id;
                     None
                 }
@@ -1932,6 +1936,30 @@ fn write_track(
         prepared.device.artwork_id = id;
     }
     Ok(prepared.device)
+}
+
+/// Makes the `b` files of image `id`, which OneLibrary names, hold what its
+/// `a` files hold, which `export.pdb` names, and returns how many of the four
+/// stayed. rekordbox can number the images of its two libraries apart, and
+/// then `b<id>.jpg` is another track's cover (issue #470). Equal small files
+/// and medium ones of one length are the same picture; the medium ones are
+/// not read for it.
+fn match_b_files(plan: &Plan, id: u32) -> anyhow::Result<usize> {
+    let [a, a_m, b, b_m] =
+        artwork::files(plan.root, id).map(|(path, _)| device_path(&plan.device, &path));
+    let len = |path: &Path| std::fs::metadata(path).ok().map(|m| m.len());
+    let small = std::fs::read(&a).map_err(StickError::at(&a))?;
+    if len(&a_m) == len(&b_m) && std::fs::read(&b).is_ok_and(|b| b == small) {
+        return Ok(4);
+    }
+    let medium = std::fs::read(&a_m).map_err(StickError::at(&a_m))?;
+    let mut kept = 2;
+    for (path, bytes) in [(&b, small), (&b_m, medium)] {
+        if !write_if_changed(path, &bytes).map_err(StickError::at(path))? {
+            kept += 1;
+        }
+    }
+    Ok(kept)
 }
 
 /// Artwork ids for one run. A track keeps the id it has on the stick, so

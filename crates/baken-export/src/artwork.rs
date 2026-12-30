@@ -23,7 +23,8 @@ const QUALITY: u8 = 85;
 /// Folders are numbered `id / 20 + 1`, so ids 1 to 19 share `00001` and every
 /// later folder holds twenty, as on the reference stick. `b` files hold the
 /// same bytes as `a` files: `export.pdb` names the `a` file, OneLibrary the
-/// `b` one.
+/// `b` one. A stick rekordbox exported to for long may hold another picture
+/// in the `b` file (issue #470).
 pub fn path(root: Root, id: u32, copy: char, medium: bool) -> String {
     let size = if medium { "_m" } else { "" };
     format!(
