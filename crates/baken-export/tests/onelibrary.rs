@@ -340,3 +340,41 @@ fn a_browse_file_sets_the_lists_and_the_stick_keeps_them() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// Play history goes into both libraries and is read back from either, once
+/// (issue #468): here the stick's only copy is the one in OneLibrary.
+#[test]
+fn play_history_survives_in_onelibrary() {
+    use baken_export::pdb::{self, rows::TrackRow, Export};
+    let (root, mut opts) = rekordbox_stick("history");
+    let p = plan(&opts).unwrap();
+    assert!(p.onelibrary_unreadable, "not a database");
+    let played = Export {
+        tracks: vec![TrackRow {
+            id: 9,
+            file_path: p.tracks[0].device.usb_path.clone(),
+            ..Default::default()
+        }],
+        history_lists: vec![(1, "HISTORY 001".into())],
+        history_entries: vec![(9, 1, 1), (9, 1, 2)],
+        ..Default::default()
+    };
+    let pdb_path = rb(&opts).join("export.pdb");
+    std::fs::write(&pdb_path, pdb::write(&played).unwrap()).unwrap();
+    opts.onelibrary = true;
+    let run = |opts: &Options| {
+        let p = plan(opts).unwrap();
+        let entries = p.player_history.as_ref().map(|h| h.entries);
+        let report = export(&p, &(), &CancelToken::new()).unwrap();
+        (entries, report.history_plays, p.onelibrary_unreadable)
+    };
+    assert_eq!(run(&opts), (Some(2), 2, true));
+    assert_eq!(run(&opts), (Some(2), 2, false), "in both, carried once");
+
+    std::fs::remove_file(&pdb_path).unwrap();
+    opts.onelibrary = false;
+    assert_eq!(run(&opts), (Some(2), 2, false), "from OneLibrary alone");
+    let lists = pdb::history(&std::fs::read(&pdb_path).unwrap());
+    assert_eq!((lists.len(), lists[0].plays.len()), (1, 2));
+    std::fs::remove_dir_all(&root).unwrap();
+}

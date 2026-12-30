@@ -102,13 +102,13 @@ fn print_plan(plan: &Plan) {
             "To keep them, connect the stick to rekordbox and import the history there first.";
         if h.dropped >= h.entries {
             println!(
-                "{} The stick holds play history a player recorded{lists}, {} plays, all of tracks this export does not put on the stick, so the new export.pdb cannot carry it. {import}",
+                "{} The stick holds play history a player recorded{lists}, {} plays, all of tracks this export does not put on the stick, so the new library cannot carry it. {import}",
                 style("⚠").yellow(),
                 h.entries
             );
         } else {
             println!(
-                "{} Play history a player recorded on the stick{lists}, {} plays: carried over into the new export.pdb, so rekordbox can still import it.",
+                "{} Play history a player recorded on the stick{lists}, {} plays: carried over into the new library, so rekordbox can still import it.",
                 style("▸").cyan(),
                 h.entries
             );
@@ -120,6 +120,12 @@ fn print_plan(plan: &Plan) {
                 );
             }
         }
+    }
+    if plan.onelibrary_unreadable {
+        println!(
+            "{} The stick's exportLibrary.db could not be read. If a OneLibrary player recorded play history there, this export loses it: connect the stick to rekordbox and import the history first.",
+            style("⚠").yellow()
+        );
     }
     let replaced = plan
         .browse

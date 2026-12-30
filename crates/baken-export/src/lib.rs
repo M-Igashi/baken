@@ -226,10 +226,14 @@ pub struct Plan {
     /// removes them once it has written `export.pdb`, so a cancelled or
     /// failed run leaves both of the stick's libraries as they were.
     pub onelibrary_files: Vec<&'static str>,
-    /// Play history a player recorded in the stick's `export.pdb`. The export
-    /// carries it into the new one, less the plays of tracks it does not put
-    /// on the stick ([`pdb::PlayerHistory::dropped`], issue #286).
+    /// Play history a player recorded in the stick's `export.pdb` or
+    /// `exportLibrary.db`. The export carries it into the new ones, less the
+    /// plays of tracks it does not put on the stick
+    /// ([`pdb::PlayerHistory::dropped`], issues #286 and #468).
     pub player_history: Option<pdb::PlayerHistory>,
+    /// The stick's `exportLibrary.db` could not be read, so play history that
+    /// is only there is lost when the export replaces or removes it.
+    pub onelibrary_unreadable: bool,
     /// Colour names, browse columns, categories, sort list and background
     /// colour from the stick's `export.pdb`, which rekordbox writes from its
     /// preferences and the XML lacks; rekordbox's defaults on a stick without
@@ -404,7 +408,7 @@ pub struct Report {
     /// Tracks the plan skipped because their source file was missing
     /// ([`Skipped::source_missing`]).
     pub sources_missing: usize,
-    /// Plays of [`Plan::player_history`] carried into the new `export.pdb`.
+    /// Plays of [`Plan::player_history`] carried into the new libraries.
     pub history_plays: usize,
     /// Plays left out because their track is not on the stick this time.
     pub history_dropped: usize,
@@ -591,12 +595,23 @@ pub fn plan(opts: &Options) -> Result<Plan> {
         })
         .unwrap_or_else(|| "USB".into());
     let rb_dir = library_dir.join("rekordbox");
-    let onelibrary_files = ONELIBRARY_FILES
+    let onelibrary_files: Vec<&str> = ONELIBRARY_FILES
         .into_iter()
         .filter(|f| rb_dir.join(f).symlink_metadata().is_ok())
         .collect();
     let on_stick = std::fs::read(rb_dir.join("export.pdb")).ok();
     let mut player_history = on_stick.as_deref().and_then(pdb::PlayerHistory::read);
+    let mut onelibrary_unreadable = false;
+    if onelibrary_files.contains(&onelibrary::FILE) {
+        match onelibrary_history(&rb_dir) {
+            Ok(Some(more)) => match &mut player_history {
+                Some(history) => history.merge(more),
+                None => player_history = Some(more),
+            },
+            Ok(None) => {}
+            Err(_) => onelibrary_unreadable = true,
+        }
+    }
     let (mut preferences, mut preferences_unreadable) = on_stick
         .as_deref()
         .and_then(pdb::read::preferences)
@@ -720,6 +735,7 @@ pub fn plan(opts: &Options) -> Result<Plan> {
         moves_library,
         onelibrary_files,
         player_history,
+        onelibrary_unreadable,
         preferences,
         preferences_unreadable,
         artwork_ids,
@@ -733,6 +749,16 @@ pub fn plan(opts: &Options) -> Result<Plan> {
         my_tags,
         browse,
     })
+}
+
+/// The play history in the `exportLibrary.db` in `rb_dir`.
+fn onelibrary_history(rb_dir: &Path) -> anyhow::Result<Option<pdb::PlayerHistory>> {
+    let db = std::fs::read(rb_dir.join(onelibrary::FILE))?;
+    let wal = match std::fs::read(rb_dir.join(format!("{}-wal", onelibrary::FILE))) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        wal => wal?,
+    };
+    onelibrary::history(&db, &wal)
 }
 
 /// The library folder for this stick (issue #287), and whether `export`
