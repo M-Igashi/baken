@@ -8,13 +8,13 @@
 //! Schema, defaults and conventions come from rekordbox's own files: a
 //! 587-track rekordbox 7.2.18 export and the empty database rekordbox 7.2.19
 //! wrote onto a stick (`.claude/fixtures`, not in git). rekordbox leaves the
-//! cue, history, hot cue bank and image tables empty there or fills them from
+//! cue, hot cue bank and image tables empty there or fills them from
 //! its own database, which the XML does not carry: cues reach the player
 //! through the ANLZ files either way.
 
 use crate::build::DeviceTrack;
 use crate::pdb::rows::{ANALYSED_BITS, MASTER_DB_ID, TRACK_BITMASK};
-use crate::pdb::Export;
+use crate::pdb::{Export, PlayerHistory};
 use crate::sqlcipher;
 use anyhow::{ensure, Context};
 use rusqlite::{ffi, params, Connection};
@@ -93,6 +93,8 @@ pub fn estimated_len(model: &Export) -> u64 {
         + 16 * entries as u64
         + 256 * model.my_tags.len() as u64
         + 64 * model.my_tag_tracks.len() as u64
+        + 256 * model.history_lists.len() as u64
+        + 32 * model.history_entries.len() as u64
 }
 
 /// `exportLibrary.db` for `model`, whose track rows are `tracks` in order.
@@ -119,6 +121,31 @@ pub fn write(model: &Export, tracks: &[DeviceTrack]) -> anyhow::Result<Vec<u8>> 
     let mut bytes = std::fs::read(&tmp.0)?;
     sqlcipher::encrypt(&mut bytes, passphrase()?.as_bytes())?;
     Ok(bytes)
+}
+
+/// The play history in a stick's `exportLibrary.db` and its `-wal`, which is
+/// where a OneLibrary player may record it (issue #468). `None` when it holds
+/// no plays.
+pub fn history(db: &[u8], wal: &[u8]) -> anyhow::Result<Option<PlayerHistory>> {
+    let (_tmp, db) = open(db, wal)?;
+    let lists = db
+        .prepare("SELECT history_id, coalesce(name, '') FROM history WHERE history_id IN (SELECT history_id FROM history_content) ORDER BY history_id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let plays = db
+        .prepare("SELECT c.path, h.history_id, h.sequenceNo FROM history_content h JOIN history USING (history_id) LEFT JOIN content c USING (content_id) ORDER BY h.history_id, h.sequenceNo")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(PlayerHistory::new(lists, plays))
+}
+
+/// Opens a database the way a player does: by the passphrase alone.
+fn open(bytes: &[u8], wal: &[u8]) -> anyhow::Result<(TempDb, Connection)> {
+    let plain = sqlcipher::decrypt(bytes, wal, passphrase()?.as_bytes())?;
+    let tmp = TempDb::new();
+    std::fs::write(&tmp.0, plain)?;
+    let db = Connection::open(&tmp.0)?;
+    Ok((tmp, db))
 }
 
 /// Leaves the tail of every page free for SQLCipher's IV and HMAC. Takes
@@ -229,6 +256,17 @@ fn insert(db: &Connection, model: &Export, tracks: &[DeviceTrack]) -> rusqlite::
             entry.execute(params![p.id, t, n as i64 + 1])?;
         }
     }
+    // rekordbox 7.3 converts a player's `HISTORY 001` to `1, 1, name, 0, 0`,
+    // its plays numbered from 1 (issue #402). The high half of an entry's word
+    // in export.pdb may be a flag (issue #433), so only the low half counts.
+    let mut s = db.prepare("INSERT INTO history VALUES (?, ?, ?, 0, 0)")?;
+    for (n, (i, name)) in model.history_lists.iter().enumerate() {
+        s.execute(params![i, n as i64 + 1, name])?;
+    }
+    let mut s = db.prepare("INSERT INTO history_content VALUES (?, ?, ?)")?;
+    for (track, list, word) in &model.history_entries {
+        s.execute(params![list, track, word & 0xffff])?;
+    }
     let mut s = db.prepare("INSERT INTO image VALUES (?, ?)")?;
     for (i, _) in &model.artworks {
         s.execute(params![i, crate::artwork::path(model.root, *i, 'b', false)])?;
@@ -310,13 +348,68 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    /// Opens a database the way a player does: by the passphrase alone.
     fn open(bytes: &[u8], wal: &[u8]) -> (TempDb, Connection) {
-        let plain = sqlcipher::decrypt(bytes, wal, passphrase().unwrap().as_bytes());
-        let tmp = TempDb::new();
-        std::fs::write(&tmp.0, plain).unwrap();
-        let db = Connection::open(&tmp.0).unwrap();
-        (tmp, db)
+        super::open(bytes, wal).unwrap()
+    }
+
+    /// The history of a stick rekordbox 7.3 converted is the same in both of
+    /// its libraries, so it comes out once (issue #468).
+    #[test]
+    fn fixture_history_matches_export_pdb() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.claude/fixtures/rekordbox73-sync-20261203/reconnect-b");
+        if !dir.exists() {
+            return;
+        }
+        let file = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        let one = history(&file("exportLibrary.db"), &file("exportLibrary.db-wal"))
+            .unwrap()
+            .unwrap();
+        let mut both = PlayerHistory::read(&file("export.pdb")).unwrap();
+        assert_eq!((one.lists.len(), one.entries), (1, 1));
+        let before = both.clone();
+        both.merge(one);
+        assert_eq!(both, before);
+        // another set of the same name and id is kept beside it
+        let other = PlayerHistory::new(
+            vec![(1, before.lists[0].clone())],
+            vec![(None, 1, 1), (None, 1, 2)],
+        );
+        both.merge(other.unwrap());
+        assert_eq!((both.lists.len(), both.entries), (2, 3));
+    }
+
+    #[test]
+    fn history_comes_back() {
+        let track = |id, path: &str| TrackRow {
+            id,
+            file_path: path.into(),
+            ..Default::default()
+        };
+        let mut model = Export {
+            tracks: vec![track(1, "/Contents/a.mp3"), track(2, "/Contents/b.mp3")],
+            history_lists: vec![(4, "HISTORY 004".into())],
+            history_entries: vec![(2, 4, 1), (1, 4, 0x1_0002), (2, 4, 3)],
+            ..Default::default()
+        };
+        let bytes = write(&model, &[device(1), device(2)]).unwrap();
+        assert!(estimated_len(&model) >= bytes.len() as u64);
+        let (_tmp, db) = open(&bytes, &[]);
+        assert_eq!(rows(&db, "SELECT * FROM history"), ["4|1|HISTORY 004|0|0"]);
+        assert_eq!(
+            rows(&db, "SELECT * FROM history_content"),
+            ["4|2|1", "4|1|2", "4|2|3"]
+        );
+        let read = history(&bytes, &[]).unwrap().unwrap();
+        assert_eq!(read.carry_into(&mut model), 0);
+        assert_eq!(model.history_entries, [(2, 4, 1), (1, 4, 2), (2, 4, 3)]);
+
+        let empty = write(&Export::default(), &[]).unwrap();
+        assert_eq!(history(&empty, &[]).unwrap(), None);
+        let mut damaged = bytes;
+        damaged[5000] ^= 1;
+        assert!(history(&damaged, &[]).is_err());
+        assert!(history(b"rekordbox", &[]).is_err());
     }
 
     fn rows(db: &Connection, sql: &str) -> Vec<String> {

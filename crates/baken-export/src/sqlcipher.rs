@@ -77,47 +77,54 @@ pub fn encrypt(db: &mut [u8], passphrase: &[u8]) -> anyhow::Result<()> {
 }
 
 /// The plain database SQLCipher shows for `db` and its `-wal`: every page and
-/// frame checked against its HMAC and decrypted, committed frames applied.
-#[cfg(test)]
-pub fn decrypt(db: &[u8], wal: &[u8], passphrase: &[u8]) -> Vec<u8> {
+/// frame checked against its HMAC and decrypted, committed frames applied. A
+/// frame that does not check out ends the log, as a torn one does in SQLite.
+pub fn decrypt(db: &[u8], wal: &[u8], passphrase: &[u8]) -> anyhow::Result<Vec<u8>> {
+    ensure!(
+        !db.is_empty() && db.len().is_multiple_of(PAGE),
+        "not a database of {PAGE}-byte pages"
+    );
     let keys = Keys::derive(passphrase, &db[..SALT]);
     let open = |page: &mut [u8], pgno: u32| {
         let start = start(pgno);
-        assert!(
-            keys.mac(&page[start..PAGE - MAC], pgno) == page[PAGE - MAC..],
-            "HMAC of page {pgno}"
-        );
+        if keys.mac(&page[start..PAGE - MAC], pgno) != page[PAGE - MAC..] {
+            return false;
+        }
         let (data, tail) = page[start..].split_at_mut(PAGE - start - RESERVE);
         crypto::decrypt_cbc(&keys.cipher, &tail[..IV], data);
+        true
     };
     let mut plain = db.to_vec();
     for (i, page) in plain.as_chunks_mut::<PAGE>().0.iter_mut().enumerate() {
-        open(page, i as u32 + 1);
+        ensure!(open(page, i as u32 + 1), "HMAC of page {}", i + 1);
     }
     // A 32-byte header, then frames of a 24-byte header and a page; a frame
     // belongs to the log while it carries the header's salt.
-    let be = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
+    let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
     let mut pending = Vec::new();
-    let frames = wal.get(32..).unwrap_or_default();
-    for frame in frames.as_chunks::<{ 24 + PAGE }>().0 {
-        if frame[8..16] != wal[16..24] {
-            break;
-        }
+    let frames = wal.get(32..).unwrap_or_default().as_chunks().0;
+    let most = db.len() / PAGE + frames.len();
+    for frame in frames as &[[u8; 24 + PAGE]] {
         let pgno = be(frame);
         let mut page = frame[24..].to_vec();
-        open(&mut page, pgno);
+        if frame[8..16] != wal[16..24] || pgno == 0 || !open(&mut page, pgno) {
+            break;
+        }
         pending.push((pgno, page));
         let pages = be(&frame[4..]) as usize;
         if pages > 0 {
+            ensure!(pages <= most, "a log of {pages} pages");
             plain.resize(pages * PAGE, 0);
             for (pgno, page) in pending.drain(..) {
                 let at = (pgno as usize - 1) * PAGE;
-                plain[at..at + PAGE].copy_from_slice(&page);
+                if let Some(to) = plain.get_mut(at..at + PAGE) {
+                    to.copy_from_slice(&page);
+                }
             }
         }
     }
     plain[..SALT].copy_from_slice(HEADER);
-    plain
+    Ok(plain)
 }
 
 /// AES-256-CBC without padding, in place, and PBKDF2 and HMAC over SHA-512.
@@ -129,7 +136,6 @@ mod crypto {
     const PRF_HMAC_SHA512: u32 = 5;
     const HMAC_SHA512: u32 = 4;
     const ENCRYPT: u32 = 0;
-    #[cfg(test)]
     const DECRYPT: u32 = 1;
     const AES: u32 = 0;
     /// Neither PKCS#7 padding nor ECB: CBC on whole blocks.
@@ -233,7 +239,6 @@ mod crypto {
         cbc(ENCRYPT, key, iv, data);
     }
 
-    #[cfg(test)]
     pub fn decrypt_cbc(key: &[u8; 32], iv: &[u8], data: &mut [u8]) {
         cbc(DECRYPT, key, iv, data);
     }
@@ -243,7 +248,7 @@ mod crypto {
 mod crypto {
     use aes::Aes256;
     use cbc::cipher::block_padding::NoPadding;
-    use cbc::cipher::{BlockModeEncrypt, KeyIvInit};
+    use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha512;
 
@@ -267,10 +272,7 @@ mod crypto {
             .expect("whole blocks");
     }
 
-    #[cfg(test)]
     pub fn decrypt_cbc(key: &[u8; 32], iv: &[u8], data: &mut [u8]) {
-        use cbc::cipher::BlockModeDecrypt;
-
         cbc::Decryptor::<Aes256>::new_from_slices(key, iv)
             .expect("key and IV lengths")
             .decrypt_padded::<NoPadding>(data)

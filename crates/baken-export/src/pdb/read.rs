@@ -21,8 +21,9 @@ const SORTS: u32 = 18;
 const PROPERTY: u32 = 19;
 
 /// Play history a player recorded on the stick (tables 11 and 12). rekordbox
-/// imports it from there. The export carries it into the new `export.pdb`
-/// for the tracks that stay on the stick (issue #286).
+/// imports it from there. The export carries it into the new libraries for
+/// the tracks that stay on the stick (issue #286). A OneLibrary player may
+/// record it in `exportLibrary.db` instead (issue #468).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerHistory {
     /// Names of the live history lists, e.g. `HISTORY 001`.
@@ -61,13 +62,63 @@ impl PlayerHistory {
                 Some((paths.get(&track).cloned(), u32_at(row, 4)?, u32_at(row, 8)?))
             })
             .collect();
-        Some(PlayerHistory {
+        Self::new(list_rows, entry_rows)
+    }
+
+    /// From `(id, name)` of each list and `(stick path, list id, entry index)`
+    /// of each play. `None` without either.
+    pub(crate) fn new(
+        list_rows: Vec<(u32, String)>,
+        entry_rows: Vec<(Option<String>, u32, u32)>,
+    ) -> Option<Self> {
+        (!list_rows.is_empty() || !entry_rows.is_empty()).then(|| PlayerHistory {
             lists: list_rows.iter().map(|(_, name)| name.clone()).collect(),
             entries: entry_rows.len(),
             dropped: 0,
             list_rows,
             entry_rows,
         })
+    }
+
+    /// The stick paths of a list's plays, in their order.
+    fn plays(&self, list: u32) -> Vec<Option<&str>> {
+        let mut plays: Vec<_> = self
+            .entry_rows
+            .iter()
+            .filter(|(_, l, _)| *l == list)
+            .map(|(path, _, index)| (index & 0xffff, path.as_deref()))
+            .collect();
+        plays.sort_by_key(|&(index, _)| index);
+        plays.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// Adds the lists of the stick's other library. rekordbox 7.3 copies a
+    /// history from one to the other, so a list with the same name and the
+    /// same plays is the same set and stays out. A list whose id is taken
+    /// gets the next free one.
+    pub(crate) fn merge(&mut self, other: Self) {
+        for (list, name) in &other.list_rows {
+            let plays = other.plays(*list);
+            if self
+                .list_rows
+                .iter()
+                .any(|(l, n)| n == name && self.plays(*l) == plays)
+            {
+                continue;
+            }
+            let id = if self.list_rows.iter().any(|(l, _)| l == list) {
+                let ids = self.list_rows.iter().chain(&other.list_rows);
+                ids.map(|(l, _)| *l).max().unwrap_or(0) + 1
+            } else {
+                *list
+            };
+            self.list_rows.push((id, name.clone()));
+            self.lists.push(name.clone());
+            let rows = other.entry_rows.iter().filter(|(_, l, _)| l == list);
+            self.entry_rows
+                .extend(rows.map(|(path, _, index)| (path.clone(), id, *index)));
+        }
+        self.entries = self.entry_rows.len();
     }
 
     /// Put the history into `model`, each play moved to the id its track has
