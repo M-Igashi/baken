@@ -263,3 +263,19 @@ fn a_track_keeps_its_artwork_id_when_another_comes_first() {
     assert_ne!(std::fs::read(art(&opts, "a2.jpg")).unwrap(), first);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// Tracks that stay on the stick add no artwork to the space a re-export
+/// asks for, with or without a picture (issue #465).
+#[cfg(unix)]
+#[test]
+fn a_re_export_sets_no_room_aside_for_artwork_on_the_stick() {
+    let (root, mut opts) = library("space");
+    export(&plan(&opts).unwrap(), &(), &CancelToken::new()).unwrap();
+    let with = plan(&opts).unwrap().space_needed;
+    opts.artwork = false;
+    let without = plan(&opts).unwrap().space_needed;
+    // the thumbnails of the one picture may grow to their upper bounds; the
+    // track without one would add another 160 KiB
+    assert!(with - without <= 160 << 10, "{with} {without}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
