@@ -177,22 +177,28 @@ pub fn history(pdb: &[u8]) -> Vec<HistoryList> {
         .collect()
 }
 
-/// Artist names by id. rekordbox writes a row with a one-byte name offset
-/// (subtype 0x60) and, for a name further into the row, one with a two-byte
-/// offset (0x64).
+/// Artist names by id.
 fn artist_names(pdb: &[u8]) -> HashMap<u32, String> {
     live_rows(pdb, ARTISTS)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|r| {
-            let offset = match u16_at(r, 0)? {
-                0x60 => *r.get(9)? as usize,
-                0x64 => u16_at(r, 0x0a)?,
-                _ => return None,
-            };
-            Some((u32_at(r, 4)?, decode(r, offset)?.0))
-        })
+        .filter_map(|r| Some((u32_at(r, 4)?, artist_name(r)?)))
         .collect()
+}
+
+/// The name in an artist row, whose offset follows the string at 0x08: one
+/// byte (subtype 0x60) or, for a name further into the row, two at the next
+/// even position (0x64). That string is empty in most files; rekordbox 7.3 is
+/// reported to put a copy of the name there when it merges a stick's two
+/// libraries (issue #469).
+fn artist_name(row: &[u8]) -> Option<String> {
+    let end = 8 + decode(row, 8)?.1;
+    let offset = match u16_at(row, 0)? {
+        0x60 => *row.get(end)? as usize,
+        0x64 => u16_at(row, end.next_multiple_of(2))?,
+        _ => return None,
+    };
+    Some(decode(row, offset)?.0)
 }
 
 /// [`Preferences`] as the stick's `export.pdb` holds them, with the parts it
@@ -370,6 +376,34 @@ mod tests {
     }
 
     const STICK: &str = "JPHFAREKORD-20260918/PIONEER/rekordbox/export.pdb";
+
+    /// Both forms of either subtype: the string before the offset empty, and
+    /// a copy of the name (issue #469).
+    #[test]
+    fn artist_names_are_found_behind_the_first_string() {
+        let row = |subtype: u8, rest: &[u8]| {
+            let mut r = vec![subtype, 0, 0, 0, 7, 0, 0, 0];
+            r.extend_from_slice(rest);
+            artist_name(&r)
+        };
+        assert_eq!(row(0x60, b"\x03\x0a\x09Alx").as_deref(), Some("Alx"));
+        assert_eq!(row(0x60, b"\x09Alx\x0d\x09Alx").as_deref(), Some("Alx"));
+
+        let name = "x".repeat(260);
+        let long = [&[0x40, 0x08, 0x01, 0x00], name.as_bytes()].concat();
+        let old = [&[0x03, 0x00, 0x0c, 0x00], &long[..]].concat();
+        assert_eq!(row(0x64, &old).as_ref(), Some(&name));
+        let copied = [&long[..], &[0x14, 0x01, 0x00, 0x00], &long].concat();
+        assert_eq!(row(0x64, &copied).as_ref(), Some(&name));
+        // a first string of odd length
+        assert_eq!(
+            row(0x64, b"\x0bAlex\x00\x10\x00\x0bAlex").as_deref(),
+            Some("Alex")
+        );
+
+        assert_eq!(row(0x60, b"\x03"), None);
+        assert_eq!(row(0x61, b"\x03\x0a\x09Alx"), None);
+    }
 
     #[test]
     fn a_fresh_export_has_no_history_and_the_defaults() {
