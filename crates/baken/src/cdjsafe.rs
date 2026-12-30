@@ -6,7 +6,7 @@ use console::{measure_text_width, pad_str, style, truncate_str, Alignment};
 
 use crate::args::{CdjsafeArgs, PlayerChoice};
 use crate::progress::with_bar;
-use crate::report::print_counts;
+use crate::report::{print_counts, print_damaged};
 
 pub fn run(args: &CdjsafeArgs) -> Result<()> {
     // `--check` reads the files' own headers and decodes in-process; only a
@@ -101,6 +101,8 @@ fn print_report(report: &Report) {
             }
         }
     }
+
+    print_damaged(&report.damaged);
 
     if !report.skipped.is_empty() {
         println!(

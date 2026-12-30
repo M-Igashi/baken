@@ -8,7 +8,7 @@ use console::style;
 
 use crate::args::ExpressportArgs;
 use crate::progress::with_bar;
-use crate::report::print_counts;
+use crate::report::{print_counts, print_damaged};
 
 pub fn run(args: &ExpressportArgs) -> Result<()> {
     if args.cdjsafe {
@@ -493,6 +493,7 @@ fn print_report(plan: &Plan, r: &Report) {
             plan.device.join(CUSTOM_IMAGE).display()
         );
     }
+    print_damaged(&r.damaged);
 }
 
 /// Whether the rekordbox app is running (issue #292): rekordbox 7.2.14 for

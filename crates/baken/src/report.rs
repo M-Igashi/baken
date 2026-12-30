@@ -1,4 +1,4 @@
-use baken_core::headroom::{AudioAnalysis, GainMethod, GAIN_STEP};
+use baken_core::headroom::{AudioAnalysis, Damage, DecodeErrors, GainMethod, GAIN_STEP};
 use console::{style, Style};
 
 /// `• <count> <label>` for every count above zero.
@@ -7,6 +7,22 @@ pub fn print_counts(counts: &[(usize, &str)]) {
         if count > 0 {
             println!("  {} {} {}", style("•").dim(), count, label);
         }
+    }
+}
+
+/// Tracks whose audio did not decode in places, where the output is silent
+/// (issue #467).
+pub fn print_damaged(damaged: &[(String, DecodeErrors)]) {
+    if damaged.is_empty() {
+        return;
+    }
+    println!(
+        "\n{} Damaged audio: silent where it does not decode, the rest is in time. Get a clean copy of these:",
+        style("⚠").yellow()
+    );
+    for (name, errors) in damaged {
+        let what = Damage::DecodeErrors(*errors);
+        println!("  {} {name}: {what}", style("•").dim());
     }
 }
 
