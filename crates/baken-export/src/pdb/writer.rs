@@ -60,7 +60,8 @@ pub struct Export {
     /// Play history a player recorded on the stick, carried over (issue
     /// #286): `(id, name)` of each list.
     pub history_lists: Vec<(u32, String)>,
-    /// `(track id, list id, entry index)`, every play of [`Export::history_lists`].
+    /// `(track id, list id, entry word)`, the word as [`rows::history_entry`]
+    /// describes it, every play of [`Export::history_lists`].
     pub history_entries: Vec<(u32, u32, u32)>,
 }
 
