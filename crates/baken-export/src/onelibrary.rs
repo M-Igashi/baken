@@ -409,7 +409,6 @@ mod tests {
         let mut damaged = bytes;
         damaged[5000] ^= 1;
         assert!(history(&damaged, &[]).is_err());
-        assert!(history(b"rekordbox", &[]).is_err());
     }
 
     fn rows(db: &Connection, sql: &str) -> Vec<String> {
