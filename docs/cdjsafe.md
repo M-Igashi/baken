@@ -14,7 +14,7 @@ To put the MP3s straight onto a stick instead of importing them into rekordbox, 
 
 ## What it does
 
-1. Reads the chosen playlists from your exported `collection.xml`: the ones given with `--playlist`, or every TrackID-referenced playlist when it is left out, except the ones an earlier run wrote (the `CDJ-safe (MP3)` folder and playlists named `…-CDJ-safe`, in case you imported them back into rekordbox). A track in several playlists is converted once ([#255](https://github.com/M-Igashi/baken/issues/255)).
+1. Reads the chosen playlists from your exported `collection.xml` (or the `rekordbox.xml` that rekordbox 7 writes when it quits, see [automatic export](rbsort.md#automatic-export-when-rekordbox-quits)): the ones given with `--playlist`, or every TrackID-referenced playlist when it is left out, except the ones an earlier run wrote (the `CDJ-safe (MP3)` folder and playlists named `…-CDJ-safe`, in case you imported them back into rekordbox). A track in several playlists is converted once ([#255](https://github.com/M-Igashi/baken/issues/255)).
 2. Converts every track whose file exists to the CDJ-safe profile. Tracks whose files are missing on disk, or whose `Location` is not a decodable `file://` URL (a hand-edited row), are listed as skipped with the reason and left out (the emergency stick still gets everything that is there); only a run with nothing reachable at all is an error. The profile is **320 kbps CBR MP3 @ 44.1 kHz**, ID3v2.3 tags, artwork kept (JPEG, capped at 500×500):
 
    | Source | Action |

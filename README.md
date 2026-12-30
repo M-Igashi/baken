@@ -43,7 +43,7 @@ The Mac purchase also includes **[Bake'n Rec](#baken-rec-for-iphone)**, an iPhon
 
 ## Quick start
 
-Export your collection once from rekordbox (*File > Export Collection in xml format*), then:
+Export your collection once from rekordbox (*File > Export Collection in xml format*), or let rekordbox 7 [export it every time it quits](docs/rbsort.md#automatic-export-when-rekordbox-quits) and use the `rekordbox.xml` it writes instead of `collection.xml`. Then:
 
 ```bash
 baken headroom ~/Music/DJ-Tracks --backup        # measure, then bake loudness gain, originals kept in backup/

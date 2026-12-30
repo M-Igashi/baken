@@ -20,12 +20,29 @@ The guide has the steps with screenshots, a comparison against single-column sor
    baken rbsort ~/Music/rekordbox/collection.xml -o ~/Music/rekordbox/sorted.xml
    ```
 3. **One-time setup**: *Preferences > Advanced > Database > rekordbox xml > Imported Library* → select that same file.
-4. **Restart rekordbox** (it only re-reads the XML on startup) and open the **`rekordbox xml` tree** in the left sidebar. It is a *separate* tree from your main library: switch to it from the sidebar icon column on the far left. It mirrors your `Playlists` folder structure, every playlist already in Key+BPM order: `1A` (lowest BPM) → `1B` → `2A` → … → `12B` (highest BPM).
+4. **Restart rekordbox** (it only re-reads the XML on startup; with XML Auto Export on, follow [the order below](#automatic-export-when-rekordbox-quits) instead) and open the **`rekordbox xml` tree** in the left sidebar. It is a *separate* tree from your main library: switch to it from the sidebar icon column on the far left. It mirrors your `Playlists` folder structure, every playlist already in Key+BPM order: `1A` (lowest BPM) → `1B` → `2A` → … → `12B` (highest BPM).
 5. **Use it**: drag any playlist from the `rekordbox xml` tree into your main `Playlists` (it lands as a new playlist; your original is unchanged), switch to *EXPORT* mode, plug in your USB / SD, then **right-click the playlist → Export Playlist**. CDJs read tracks in playlist order by default, so your key then BPM sort plays back on the deck in that exact order.
 
 **Keeping it in sync**: whenever your playlists change, repeat steps 1, 2 and the restart. The file path never changes, so the Imported Library setting keeps pointing at the freshly sorted export and the `rekordbox xml` tree stays an always-sorted copy of your library.
 
 > The sorted playlists live **only** in the `rekordbox xml` tree, not in your main `Playlists`. If you only see unsorted originals, you're looking at the local library, so switch sidebar trees.
+
+## Automatic export when rekordbox quits
+
+rekordbox 7 can write the collection XML by itself every time it quits (XML Auto Export). It names the file `rekordbox.xml`, so use that path wherever these pages say `collection.xml`; this applies to `rbsort`, `cdjsafe`, `expressport`, and Bake'n Deck for Mac alike.
+
+1. In rekordbox, open *Preferences > Advanced > Others* and turn on **XML Auto Export**, under *Tribe XR*.
+2. Under *Location of the xml file on dropbox*, choose a folder, e.g. `~/Music/rekordbox`. Despite the label, it does not have to be in Dropbox.
+3. Quit rekordbox. `rekordbox.xml` appears in that folder, and every later quit replaces it. If the folder is on an external drive, keep the drive connected until rekordbox has quit.
+4. Point `baken` at it, and choose the same file once in Bake'n Deck for Mac, which remembers it:
+   ```bash
+   baken rbsort ~/Music/rekordbox/rekordbox.xml
+   ```
+5. To bring the sorted order back into rekordbox, select `rekordbox.xml` under *Imported Library* too.
+
+> **Quit rekordbox before you sort.** If you sort while it is open, the next quit replaces `rekordbox.xml` and the sorted order is lost. Quit, sort, then start rekordbox, and drag the sorted playlists into your `Playlists` before you quit again. Or sort into a second file with `-o ~/Music/rekordbox/sorted.xml` and point *Imported Library* at that one: rekordbox never overwrites it.
+
+The *Auto Export* switch in *Preferences > Advanced > Database* is a different feature: it acts when you import tracks from an external drive, and writes no XML. Checked with rekordbox 7.3.0 on macOS on 2026-12-30.
 
 ## Usage
 
