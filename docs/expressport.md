@@ -12,7 +12,7 @@ The guide covers how it works, FAT32 and MBR, which players, and what rekordbox 
 
 ## Before the first export
 
-- Analyse every track in rekordbox once, and export the collection (*File > Export Collection in xml format*).
+- Analyse every track in rekordbox once, and export the collection (*File > Export Collection in xml format*). rekordbox 7 can also do this by itself every time it quits, as `rekordbox.xml`: pass that file instead of `collection.xml` ([setup](rbsort.md#automatic-export-when-rekordbox-quits)).
 - Open *Preferences > DJ System > My Settings* in EXPORT mode once, so rekordbox writes the settings files, or pass `--no-settings`.
 - Use a stick of its own, formatted as FAT32 with an MBR partition table.
 - Quit rekordbox, or eject the stick in it.
