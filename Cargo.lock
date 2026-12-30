@@ -98,7 +98,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "baken"
-version = "4.20.1"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "baken-core",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "baken-core"
-version = "4.20.1"
+version = "4.21.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "baken-export"
-version = "4.20.1"
+version = "4.21.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -1211,9 +1211,9 @@ dependencies = [
 
 [[package]]
 name = "mp3rgain"
-version = "3.20.1"
+version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "840bcad1b1e8ca9fb6cbe1f040b7f7f16ce32ee24885867b2a17426024b6e5f3"
+checksum = "6891ef61ddeb8495b6600721060544a39c2391271ebafce54d9ee2e055113295"
 dependencies = [
  "anyhow",
  "colored",
