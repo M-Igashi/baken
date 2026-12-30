@@ -34,8 +34,9 @@ pub struct PlayerHistory {
     pub dropped: usize,
     /// `(id, name)` of each live list.
     list_rows: Vec<(u32, String)>,
-    /// `(stick path of the track, list id, entry index)`; the path is `None`
-    /// when no live track row has the entry's id.
+    /// `(stick path of the track, list id, entry word)`; the path is `None`
+    /// when no live track row has the entry's id. See [`position`] for the
+    /// word.
     entry_rows: Vec<(Option<String>, u32, u32)>,
 }
 
@@ -72,8 +73,9 @@ impl PlayerHistory {
 
     /// Put the history into `model`, each play moved to the id its track has
     /// there (matched by stick path). Plays of tracks `model` lacks are left
-    /// out, the rest of a list is numbered again from 1 in its order, and a
-    /// list left without plays goes too. Returns the plays left out.
+    /// out, the rest of a list is numbered again from 1 in its order with the
+    /// high half of each word kept ([`position`]), and a list left without
+    /// plays goes too. Returns the plays left out.
     pub fn carry_into(&self, model: &mut Export) -> usize {
         let ids: HashMap<&str, u32> = model
             .tracks
@@ -87,23 +89,30 @@ impl PlayerHistory {
                 .entry_rows
                 .iter()
                 .filter(|(_, l, _)| l == list)
-                .filter_map(|(path, _, index)| Some((*index, *ids.get(path.as_deref()?)?)))
+                .filter_map(|(path, _, word)| Some((*word, *ids.get(path.as_deref()?)?)))
                 .collect();
             if plays.is_empty() {
                 continue;
             }
-            plays.sort_by_key(|&(index, _)| index);
+            plays.sort_by_key(|&(word, _)| position(word));
             model.history_lists.push((*list, name.clone()));
             model.history_entries.extend(
                 plays
                     .into_iter()
                     .zip(1..)
-                    .map(|((_, track), index)| (track, *list, index)),
+                    .map(|((word, track), n)| (track, *list, word - position(word) + n)),
             );
         }
         // Saturating: two lists sharing an id carry an entry once each.
         self.entries.saturating_sub(model.history_entries.len())
     }
+}
+
+/// The place of a play in its list: the low half of a history entry's third
+/// word. rekordbox's name for the high half is an on-air flag, by rbxport's
+/// reading; every entry seen so far has 0 there (issue #433).
+fn position(word: u32) -> u32 {
+    word & 0xFFFF
 }
 
 /// One play in a player's history, described by the stick's track row.
@@ -163,9 +172,9 @@ pub fn history(pdb: &[u8]) -> Vec<HistoryList> {
                 .iter()
                 .filter_map(|row| Some((u32_at(row, 0)?, u32_at(row, 4)?, u32_at(row, 8)?)))
                 .filter(|&(_, list, _)| list == id)
-                .map(|(track, _, index)| (index, track))
+                .map(|(track, _, word)| (position(word), track))
                 .collect();
-            plays.sort_by_key(|&(index, _)| index);
+            plays.sort_by_key(|&(position, _)| position);
             HistoryList {
                 name,
                 plays: plays
@@ -518,6 +527,43 @@ mod tests {
         let again = PlayerHistory::read(&super::super::write(&model).unwrap()).unwrap();
         assert_eq!(again.entries, 24 - left);
         assert_eq!(again.lists, ["HISTORY 001"]);
+    }
+
+    /// A flag in the high half of the word neither changes the order nor gets
+    /// lost on the way into the new library (issue #433).
+    #[test]
+    fn history_order_ignores_the_high_half_and_keeps_it() {
+        const FLAG: u32 = 0x1_0000;
+        let track = |id, name: &str| Row {
+            id,
+            title: name.into(),
+            file_path: format!("/Contents/{name}"),
+            ..Default::default()
+        };
+        let model = Export {
+            tracks: vec![track(1, "a"), track(2, "b"), track(3, "c"), track(4, "d")],
+            history_lists: vec![(1, "HISTORY 001".into())],
+            history_entries: vec![(1, 1, FLAG + 1), (2, 1, 2), (3, 1, FLAG + 3), (4, 1, 4)],
+            ..Default::default()
+        };
+        let pdb = super::super::write(&model).unwrap();
+        let titles: Vec<String> = history(&pdb)
+            .remove(0)
+            .plays
+            .into_iter()
+            .map(|p| p.unwrap().title)
+            .collect();
+        assert_eq!(titles, ["a", "b", "c", "d"]);
+        // without the second track, and with new ids
+        let mut next = Export {
+            tracks: vec![track(7, "a"), track(8, "c"), track(9, "d")],
+            ..Default::default()
+        };
+        assert_eq!(PlayerHistory::read(&pdb).unwrap().carry_into(&mut next), 1);
+        assert_eq!(
+            next.history_entries,
+            [(7, 1, FLAG + 1), (8, 1, FLAG + 2), (9, 1, 3)]
+        );
     }
 
     /// The owner renamed four colours and set up the category and sort lists

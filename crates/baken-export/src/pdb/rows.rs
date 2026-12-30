@@ -118,7 +118,8 @@ pub fn column(id: u16, code: u16, name: &str) -> Vec<u8> {
 }
 
 /// history_entries (0x0c): one play a player recorded, `track_id,
-/// history_list_id, entry_index` (from 1 within the list). The lists
+/// history_list_id, entry_index` (from 1 within the list, in the low half of
+/// the word; the high half may be an on-air flag, issue #433). The lists
 /// themselves (0x0b) are [`named`] rows (issue #286).
 pub fn history_entry(track_id: u32, list_id: u32, entry_index: u32) -> Vec<u8> {
     let mut r = Vec::new();
