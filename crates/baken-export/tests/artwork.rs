@@ -183,6 +183,37 @@ fn artwork_beside_unchanged_audio_is_left_alone() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// rekordbox can leave another track's cover in the `b` files (issue #470).
+/// OneLibrary names those, so with it they are made to match the `a` files,
+/// which keep whatever picture they hold.
+#[test]
+fn b_files_with_another_picture_are_replaced_for_onelibrary() {
+    let (root, mut opts) = library("b-files");
+    let run = |opts: &Options| {
+        let report = export(&plan(opts).unwrap(), &(), &CancelToken::new()).unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        (report.artwork, report.artwork_unchanged)
+    };
+    let read = |opts: &Options, name: &str| std::fs::read(art(opts, name)).unwrap();
+    run(&opts);
+    std::fs::write(art(&opts, "a1.jpg"), b"this track").unwrap();
+    std::fs::write(art(&opts, "a1_m.jpg"), b"this track, medium").unwrap();
+    std::fs::write(art(&opts, "b1.jpg"), b"that track").unwrap();
+    std::fs::write(art(&opts, "b1_m.jpg"), b"that track, medium").unwrap();
+
+    assert_eq!(run(&opts), (1, 4), "export.pdb does not name the b files");
+    assert_eq!(read(&opts, "b1.jpg"), b"that track");
+
+    opts.onelibrary = true;
+    assert_eq!(run(&opts), (1, 2));
+    for (a, b) in [("a1.jpg", "b1.jpg"), ("a1_m.jpg", "b1_m.jpg")] {
+        assert!(read(&opts, a).starts_with(b"this track"));
+        assert_eq!(read(&opts, a), read(&opts, b));
+    }
+    assert_eq!(run(&opts), (1, 4));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn prune_removes_artwork_no_track_uses() {
     let (root, mut opts) = library("prune");
@@ -230,36 +261,5 @@ fn a_track_keeps_its_artwork_id_when_another_comes_first() {
     assert_eq!((report.artwork, report.artwork_unchanged), (2, 4));
     assert_eq!(std::fs::read(art(&opts, "a1.jpg")).unwrap(), first);
     assert_ne!(std::fs::read(art(&opts, "a2.jpg")).unwrap(), first);
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
-/// rekordbox can leave another track's cover in the `b` files (issue #470).
-/// OneLibrary names those, so with it they are made to match the `a` files,
-/// which keep whatever picture they hold.
-#[test]
-fn b_files_with_another_picture_are_replaced_for_onelibrary() {
-    let (root, mut opts) = library("b-files");
-    let run = |opts: &Options| {
-        let report = export(&plan(opts).unwrap(), &(), &CancelToken::new()).unwrap();
-        assert!(report.failures.is_empty(), "{:?}", report.failures);
-        (report.artwork, report.artwork_unchanged)
-    };
-    let read = |opts: &Options, name: &str| std::fs::read(art(opts, name)).unwrap();
-    run(&opts);
-    std::fs::write(art(&opts, "a1.jpg"), b"this track").unwrap();
-    std::fs::write(art(&opts, "a1_m.jpg"), b"this track, medium").unwrap();
-    std::fs::write(art(&opts, "b1.jpg"), b"that track").unwrap();
-    std::fs::write(art(&opts, "b1_m.jpg"), b"that track, medium").unwrap();
-
-    assert_eq!(run(&opts), (1, 4), "export.pdb does not name the b files");
-    assert_eq!(read(&opts, "b1.jpg"), b"that track");
-
-    opts.onelibrary = true;
-    assert_eq!(run(&opts), (1, 2));
-    for (a, b) in [("a1.jpg", "b1.jpg"), ("a1_m.jpg", "b1_m.jpg")] {
-        assert!(read(&opts, a).starts_with(b"this track"));
-        assert_eq!(read(&opts, a), read(&opts, b));
-    }
-    assert_eq!(run(&opts), (1, 4));
     std::fs::remove_dir_all(&root).unwrap();
 }
